@@ -29,9 +29,11 @@ Linux 下运行 `uv sync` / `uv run` 时显式指定 `UV_PROJECT_ENVIRONMENT=.ve
 
 解压部署包可普通双击 `Start-FFXIVBot.cmd`，自动安装当前用户范围的 uv/Python 和锁定依赖，执行检查并在确认后启动。`Start-FFXIVBot.cmd -CheckOnly` 只准备环境和验证，不启动业务任务。配置、按需 UAC 与备份预演见 [快速开始](WINDOWS-QUICKSTART.md)；打包命令为 `.venv-linux/bin/python scripts/build-windows-package.py --output /tmp/FFXIVBot-0.3.1-windows.zip`，输出须尚不存在，不打包本地状态。
 
-安装、环境重建、完整离线检查及开机自启见 [`WINDOWS-DEPLOYMENT.md`](WINDOWS-DEPLOYMENT.md)。2026-11-09修正版已在目标LTSC临时目录通过依赖同步与151项离线测试；不代表真实应用已上线。启动器使用已探测到的完整Python补丁版本创建环境，避免uv minor版本联接被系统拒绝。以下命令在服务器项目根目录执行，当前 Linux 开发入口保持不变：
+安装、环境重建、完整离线检查及开机自启见 [`WINDOWS-DEPLOYMENT.md`](WINDOWS-DEPLOYMENT.md)。2026-11-09的0.3.1已在目标LTSC独立目录通过165项离线测试，并完成授权覆盖部署；当前状态见[部署记录](.scratch/windows-deployment/deploy-0.3.1-2026-11-09.md)。启动器使用已探测到的完整Python补丁版本创建环境，避免uv minor版本联接被系统拒绝。以下命令在服务器项目根目录执行，当前 Linux 开发入口保持不变：
 
 ```powershell
+$env:PYTHONUTF8 = '1'
+$env:PYTHONIOENCODING = 'utf-8'
 $env:UV_PROJECT_ENVIRONMENT = '.venv'
 .\.venv\Scripts\uv.exe lock --check
 .\.venv\Scripts\uv.exe pip check --python .\.venv\Scripts\python.exe
@@ -85,11 +87,11 @@ Windows 将解释器替换为 `.\.venv\Scripts\python.exe`，其余参数相同�
 
 当前0.3.1使用schema `23`。22→23在事务中保留候选全部既有字段，只允许`end_at`为空并新增`end_condition`；来源快照、策略、文章版本、账本和attempts保持不变。不使用伪造的远期结束日期。候选的展示规则见 [GOAL](GOAL.md#用户可见的可信度规则)。
 
-升级前停止FFXIVBot、备份代码及完整本地状态，先使用上节`ff14_app.migration_preview`命令在不存在的新路径预演，预期`preview_schema: 23`。本轮仅验证脱敏22库与临时库的迁移、完整性/外键、保留、重入、中断回滚和备份不可覆盖；Windows运行库尚未升级，目标Windows需重新离线检查。
+升级前停止FFXIVBot、备份代码及完整本地状态，先使用上节`ff14_app.migration_preview`命令在不存在的新路径预演，预期`preview_schema: 23`。开发阶段已验证脱敏22库与临时库的迁移、保留、重入、中断回滚和备份不可覆盖；随后用户授权的Windows运行库22→23也已完成私密冷备、副本预演、35张原表/字段保留及完整性/外键核验，见[部署记录](.scratch/windows-deployment/deploy-0.3.1-2026-11-09.md)。其他机器仍须独立检查。
 
 22→23原始备份为`.pre-v22-to-v23.bak`，`.pre-migration.bak`仍为最近尝试前备份；若从16等其他版本直接升级，版本化名称使用真实源版本。回退必须同时恢复旧代码与匹配的原始旧schema备份，不能把23库交给schema22代码。恢复与WAL处理沿用上文，不删除数据库或账本。
 
-`china-time-v4`升级后，已缓存国服文章会按现有有界队列重新复查，无需手动全量回放；成功后394486即可生成结束待定的活动。尚未完成复查时不能宣称已经入库。本任务不执行正式库重解析、重启或真实群投递。
+`china-time-v4`升级后，已缓存国服文章会按现有有界队列重新复查，无需手动全量回放；成功后394486即可生成结束待定的活动。尚未完成复查时不能宣称已经入库。开发修复阶段未操作运行库；随后授权Windows部署已启动正常来源与投递workers，394486由有界复查生成候选；本次未试发QQ消息。
 
 ## P3 运行参数与诊断
 

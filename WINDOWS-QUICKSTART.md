@@ -47,4 +47,4 @@
 - 程序诊断见 `data/logs/p3.log`；安装早期错误保留在当前控制台。WebUI 没有认证，保持回环监听，不向公网开放。
 - `PACKAGE-MANIFEST.json` 记录包内文件 SHA256，ZIP 旁的 `.sha256` 可校验下载/复制完整性；摘要不代替数字签名。开发过程的 `.scratch` 证据未打入包，部分历史文档链接需在源码仓库查看。
 
-2026-11-09 修正版已在目标 Windows 11 IoT Enterprise LTSC / PowerShell 5.1 / Python 3.14.7 的独立临时目录通过完整 `-CheckOnly`：依赖同步、151项测试全部通过，包含.NET/msvcrt锁互操作；未生成连接配置或业务数据库。Linux151项中150项通过、1项Windows专属测试跳过。首次uv/Python下载、UAC、真实连接、开机自启和长期运行仍需验收，临时检查不等于生产上线。
+历史0.3.0修正版于2026-11-09在目标LTSC临时目录通过`-CheckOnly`及151项测试。当前0.3.1在同机PowerShell5.1/Python3.14.7的启动器UTF-8环境下165项全通过，随后按用户授权完成覆盖部署、22→23运行库迁移和本机/QQ连接健康核验，见[部署记录](.scratch/windows-deployment/deploy-0.3.1-2026-11-09.md)。首次uv/Python下载、UAC、开机自启、重启与长期运行仍未验收。

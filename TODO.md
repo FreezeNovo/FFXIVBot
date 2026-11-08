@@ -1,18 +1,18 @@
 # FFXIVBot 实施清单
 
-当前运行状态（2026-11-09）：用户已在Windows部署 `0.3.0`，运行库schema22；首次只读运行检查已完成，存在单篇国服正文缺Content告警，长期运行和本次部署实际群投递尚未验收，见 [运行检查](.scratch/windows-deployment/runtime-status-2026-11-09.md)。历史实施基线：2026-11-05 P3任务01–11及复审修复13已完成；任务12已按用户授权完成受控真实验收，8条消息经provider读回及群客户端确认，Topics标题缺陷已修复，完整137项离线测试通过；随后国服实时采集到真实投递全链路验收通过。历史记录中的schema16指当时的Linux既有库，不代表当前Windows运行库。这里仅记录已验证事实和下一步工作；产品目标见 [`GOAL.md`](GOAL.md)，开发与验收规则见 [`AGENTS.md`](AGENTS.md)，当前发行记录见 [`CHANGELOG.md`](CHANGELOG.md)。
+当前运行状态（2026-11-09）：已按用户授权将`0.3.1`覆盖部署到`win-ltsc`的`D:\FFXIVBot`，运行库schema23。Windows165项离线测试全通过；私密冷备、副本预演、35张原有表/字段保留、连接配置不变与启动核验通过。8个本机页面HTTP200、仅回环监听、NapCat online/good；394486已显示结束待定，392112为manual_only。当前部署证据见 [覆盖部署记录](.scratch/windows-deployment/deploy-0.3.1-2026-11-09.md)。历史P3、schema16/22和先前部署记录保留供追溯；长期运行、开机自启及本次部署群收件仍未验收。产品目标见[GOAL.md](GOAL.md)，架构见[ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ## 当前发行基线
 
-- 2026-11-09 本地修复版本`0.3.1` / schema `23`：修复WebUI新页布局、国服版本维护结束条件及明确跳转的人工核查状态，验证和部署边界见 [本轮记录](#webui与日历修复2026-11-09)。Windows已运行的`0.3.0` / schema22保持不变，本轮未推送远端或更新服务器。
-- 2026-11-09 Windows实际部署已运行，回环WebUI/healthz正常、已有NapCat连接，provider只读get_status为online/good，SQLite22完整性与外键通过，三类新闻列表抓取成功；1篇国服正文缺Content且尚无成功核实，未生成该篇活动，需后续单独排查。1个群启用国服20:00摘要和维护提醒，新公告关闭，账本暂无投递候选；未重启或试发，不将本次检查等同于群收件与长期验收，见 [报告](.scratch/windows-deployment/runtime-status-2026-11-09.md)。
+- 2026-11-09 本地修复版本`0.3.1` / schema `23`：修复WebUI新页布局、国服版本维护结束条件及明确跳转的人工核查状态，验证和部署边界见 [本轮记录](#webui与日历修复2026-11-09)。该开发阶段尚未更新服务器，随后按用户授权部署，见下方Windows覆盖部署记录。
+- 历史首次部署检查（2026-11-09，0.3.0）：Windows实际部署已运行，回环WebUI/healthz正常、已有NapCat连接，provider只读get_status为online/good，SQLite22完整性与外键通过，三类新闻列表抓取成功；1篇国服正文缺Content且尚无成功核实，未生成该篇活动，需后续单独排查。1个群启用国服20:00摘要和维护提醒，新公告关闭，账本暂无投递候选；未重启或试发，不将本次检查等同于群收件与长期验收，见 [报告](.scratch/windows-deployment/runtime-status-2026-11-09.md)。
 - 2026-11-09 已将源码托管到 [`FreezeNovo/FFXIVBot`](https://github.com/FreezeNovo/FFXIVBot)：本机GitHub登录完成，`main`与原始提交历史、`v0.3.0`注解标签已推送，本地`main`跟踪`origin/main`；入口见 [仓库首页](README.md)。当前文件与历史敏感信息检查未发现匹配；锁文件、依赖兼容检查通过，工作区和仅含已提交文件的干净副本均完成148项离线测试（147项成功、1项Windows专属跳过）。迁移期间新增的未提交Windows修复保留在本地，未纳入本次已验证提交。按用户决定暂不配置云端开发平台；本地连接配置、业务数据库、日志、虚拟环境与构建产物不上传，未启动正式应用。
 - 2026-11-09 Windows首次只读检查发现uv目录联接os448、虚拟环境trampoline os2，见 [诊断](.scratch/windows-deployment/diagnosis-2026-11-09.md)。随后收到网关测试空输出拼接与Windows缺少tzset的控制台错误，现已修复并在目标LTSC独立临时目录通过`-CheckOnly`与151项测试，见 [修复验收](.scratch/windows-deployment/fix-validation-2026-11-09.md)。原部署目录、连接配置和业务状态未被覆盖，未启动Bot；正式上线、UAC及长期运行仍未验收。
 - 2026-11-06 用户确认 Linux 开发、Windows 服务器部署；已按当前代码核对并补充 [Windows 部署指南](WINDOWS-DEPLOYMENT.md)。本次仅文档变更，未重建旧 Windows 环境、未启动应用或迁移正式库；Windows 原生依赖安装、全套测试、系统锁、开机自启、恢复及长期运行仍待目标服务器实测。
 - 2026-11-08 增加 [解压部署包及快速开始](WINDOWS-QUICKSTART.md)：`Start-FFXIVBot.cmd` / `scripts/start-windows.ps1` 自动安装当前用户范围的固定 uv、Python 3.14及锁定依赖；串行安装和运行锁保护，失败即停，只读验证配置，旧库先备份/副本预演，输入 `START` 后才加载网关。UAC仅按需修复原用户对解压目录的权限，不提权安装器或Bot。`scripts/build-windows-package.py` 用允许清单生成不含本地状态的ZIP与SHA256清单。新增10项Linux可执行自动测试，另有1项Windows专属.NET/msvcrt锁互操作测试；生命周期测试保留Windows必要环境并在网络拦截前创建事件循环。Windows安装/UAC和真实部署仍未实测；本轮未启动正式应用、未迁移正式库或发送消息。
 - 本轮验证：`UV_CACHE_DIR=/tmp/ffxivbot-uv-cache bash scripts/check-linux.sh` 锁文件与30包兼容检查通过，148项测试中147项通过、1项Windows专属测试跳过（Linux Python 3.14.9）。受限执行环境的asyncio跨线程唤醒曾停滞，检查在获准的隔离限制外离线运行后通过；未以此修改业务实现。Microsoft官方便携PowerShell 7.4.6在Linux上完成启动脚本解析、native退出码、空格/中文/单引号路径和写入探针清理检查；这些不替代Windows PowerShell 5.1与UAC实测。
 - 当前代码版本：`0.3.1`（2026-11-09），包含P3及本页WebUI/日历修复；`0.3.0`、`0.2.0`为历史发行基线。
-- 代码schema为`23`，当前Windows运行库此前已实测为`22`，本轮未升级；既有Linux库的schema16升级历史见下方记录，本轮未操作该库。升级行为见 [`UV-USAGE.md`](UV-USAGE.md#schema-23-升级与恢复)。
+- 代码schema为`23`，当前Windows运行库已由`22`升级为`23`并通过完整性/外键检查；既有Linux库的schema16升级历史见下方记录，本轮未操作该库。升级行为见 [`UV-USAGE.md`](UV-USAGE.md#schema-23-升级与恢复)。
 - 国服实时列表20篇→详情正文→机械版本→群策略→公告候选→持久attempt→真实投递/读回→人工确认已通过，1条消息且重复tick/服务重建均不重发，见 [全链路报告](.scratch/p3-news-and-global/cn-end-to-end-acceptance.md)。采用隔离库受控回放，正常新订阅不补历史也已验证。
 
 ## WebUI与日历修复（2026-11-09）
@@ -23,7 +23,15 @@
 - [x] 修复月历UTC时间未转北京时间、默认月份/当天标记依赖主机日期；覆盖跨日与跨年边界。schema22→23在独立副本保留全表内容和索引，中断回滚、重入与原始备份不可覆盖通过。迁移步骤见 [UV-USAGE](UV-USAGE.md#schema-23-升级与恢复)。
 - [x] Linux Python3.14.9执行`UV_CACHE_DIR=/tmp/ffxivbot-uv-cache bash scripts/check-linux.sh`：锁文件和30包依赖兼容检查通过，165项测试中164项通过、1项Windows专属锁互操作跳过。核心缺陷回归已在修复前运行并复现对应症状，其他边界用例在实施中补齐。依赖版本未变。
 - [x] 解压部署包的110个文件通过逐项manifest与SHA256校验；从独立临时解压目录执行`.venv-linux/bin/python -m unittest discover -s tests -v`（解释器取工作区绝对路径），165项同样164通过、1项Windows专属跳过。Python编译、文档相对链接、差异空白和新增文件凭据模式检查通过。
-- 本轮提供`dist/FFXIVBot-0.3.1-windows-20261109.zip`及SHA256清单，供按 [Windows更新流程](WINDOWS-DEPLOYMENT.md#7-停止更新与恢复)操作。仅本地工作区交付；未提交、推送、更新Windows服务、迁移运行库或发送QQ消息。目标Windows离线检查与实际上线仍待后续执行。
+- 本轮提供`dist/FFXIVBot-0.3.1-windows-20261109.zip`及SHA256清单，供按 [Windows更新流程](WINDOWS-DEPLOYMENT.md#7-停止更新与恢复)操作。以上为开发阶段交付；后续已提交并完成Windows覆盖部署，见下节。未推送Git远端。
+
+## Windows0.3.1覆盖部署（2026-11-09）
+
+- [x] 用户明确授权提交并覆盖`win-ltsc:D:\FFXIVBot`；代码提交`878e134`。独立临时目录验证110个包文件、锁文件与依赖兼容；Windows Python3.14.7在启动器既有UTF-8环境下165项测试全通过，包含.NET/msvcrt锁互操作。首次未设置UTF-8的SSH测试出现GBK解码错误，生产目录未受影响；手动检查命令现显式设置同样环境。
+- [x] 部署前应用已停且无计划任务；受限权限冷备位于`D:\FFXIVBot-backups\20261109-b63f8a2d`。先在副本预演22→23，比较全部35张原有表的既有字段；覆盖及实际迁移后再次核对通过，`.env`保持原样。现有Windows虚拟环境沿用，`uv sync --locked --offline`和依赖检查通过。
+- [x] 应用已启动且新SSH会话验证仍在运行；仅`127.0.0.1:20036`监听，8个HTTP管理入口200，P3四页使用共享布局；三类官方列表及国服正文健康检查正常，既有网关连接成功，额外只读`get_status`为online/good。未试发QQ消息，账本采样仍为空。
+- [x] 缓存文章经正常有界复查生成394486开放结束候选；经用户明确确认，已开启月历“其他运营活动”分类，页面可见活动名称、结束待定和原文条件；群摘要/维护/公告策略未变。392112已变为`manual_only`。完整范围、启动方式与回退见 [部署记录](.scratch/windows-deployment/deploy-0.3.1-2026-11-09.md)。
+- 当前没有开机自启任务，本轮保留此状态；实际重启、长期运行及本次部署群收件仍待验收。Git提交保存在本地，未推送origin。
 
 ## 工程技能配置
 

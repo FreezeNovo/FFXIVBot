@@ -1,6 +1,6 @@
 # Windows 服务器部署指南
 
-状态：2026-11-09，适用于当前 `0.3.1` / schema `23`。开发与离线基线在 Linux；实际部署目标为 Windows 服务器。历史0.3.0已在目标LTSC临时目录实测依赖同步、离线测试和系统锁；当前0.3.1修复仅经Linux验证，Windows原生复验待完成；首次工具下载、UAC、真实应用启动、开机自启及长期运行仍待验收，详见 [快速开始](WINDOWS-QUICKSTART.md)。
+状态：2026-11-09，适用于当前 `0.3.1` / schema `23`。开发与离线基线在 Linux；实际部署目标为 Windows 服务器。0.3.1已在目标LTSC独立目录通过165项离线测试，并按用户授权覆盖到`D:\FFXIVBot`、迁移运行库及启动核验，见[记录](.scratch/windows-deployment/deploy-0.3.1-2026-11-09.md)。首次工具下载、UAC、开机自启、系统重启及长期运行仍未验收；本次未创建自启任务。
 
 本文只提供操作步骤，不表示已授权执行生产迁移或真实群发送。当前实现与历史验收见 [TODO.md](TODO.md)，迁移语义见 [UV-USAGE.md](UV-USAGE.md#schema-23-升级与恢复)，功能管理见 [WEBUI.md](WEBUI.md)。
 
@@ -34,6 +34,8 @@ powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | ie
 ```powershell
 Set-Location 'C:\Apps\FFXIVBot'
 $ErrorActionPreference = 'Stop'
+$env:PYTHONUTF8 = '1'
+$env:PYTHONIOENCODING = 'utf-8'
 $env:UV_PROJECT_ENVIRONMENT = '.venv'
 uv --version
 uv python install 3.14.7
@@ -52,6 +54,8 @@ if ($LASTEXITCODE -ne 0) { throw '依赖安装失败' }
 在项目根目录逐项执行，任何一项失败都先解决再继续：
 
 ```powershell
+$env:PYTHONUTF8 = '1'
+$env:PYTHONIOENCODING = 'utf-8'
 $env:UV_PROJECT_ENVIRONMENT = '.venv'
 .\.venv\Scripts\uv.exe lock --check --offline --no-python-downloads
 if ($LASTEXITCODE -ne 0) { throw '锁文件检查失败' }
