@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Mapping, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
+from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
 from .china_classification import classify_event_candidate
@@ -83,7 +84,7 @@ class UrllibHttpTransport:
         *,
         proxy_url: str | None = None,
         max_attempts: int = 3,
-        user_agent: str = "FFXIVBot/0.3.0 official-source",
+        user_agent: str = "FFXIVBot/0.3.1 official-source",
     ) -> None:
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
@@ -287,6 +288,10 @@ class ChinaNewsDetailApi:
         data = payload["Data"]
         content_html = str(data.get("Content") or "")
         if not content_html.strip():
+            out_link = str(data.get("OutLink") or "").strip()
+            parsed_link = urlsplit(out_link)
+            if parsed_link.scheme in {"http", "https"} and parsed_link.netloc:
+                raise ManualOnlyDetail(response.body)
             raise ValueError("国服新闻详情缺少 Content")
         return ChinaNewsDetail(
             source_id=self.source_id,
@@ -296,6 +301,14 @@ class ChinaNewsDetailApi:
             content_html=content_html,
             content_text=extract_plain_text(content_html),
         )
+
+
+class ManualOnlyDetail(ValueError):
+    """API明确返回跳转文章，当前适配器不抓取外链正文。"""
+
+    def __init__(self, raw_payload: bytes) -> None:
+        super().__init__("官方跳转公告：外链正文需人工核查，未生成活动时间")
+        self.raw_payload = raw_payload
 
 
 class LodestoneAtomSource:
@@ -627,7 +640,12 @@ class ChinaNewsDetailService:
 
     def _refresh_document(self, document):
         self._store.record_verification_attempt(document.source_id,document.document_id)
-        detail = self._detail_api.fetch(self._transport, document.document_id)
+        try:
+            detail = self._detail_api.fetch(self._transport, document.document_id)
+        except ManualOnlyDetail as error:
+            if not self.stopped.is_set():
+                self._store.record_detail_manual_only(document, error.raw_payload, PARSER_VERSION)
+            return 0
         if self.stopped.is_set():
             return 0
         full_document = replace(document, title=detail.title, published_at=detail.published_at)
@@ -644,6 +662,7 @@ class ChinaNewsDetailService:
                 detail.source_id, detail.document_id
             )
             == PARSER_VERSION
+            and self._store.get_detail_parse_status(detail.source_id, detail.document_id) in {"parsed", "empty"}
         ):
             self._store.record_verification_success(detail.source_id,detail.document_id,content_hash)
             record=self._store.get_event_verification(detail.source_id,detail.document_id)
@@ -687,7 +706,7 @@ class ChinaNewsDetailService:
             event = candidate.candidate
             lines.append(
                 f"[{candidate.classification_label} / {candidate.routing_label}] {event.title}\n"
-                f"{event.start_at} 至 {event.end_at}\n"
+                f"{event.start_at} 至 {event.end_at or ('结束时间待定：' + event.end_condition)}\n"
                 f"依据：{candidate.reason}\n"
                 f"证据：{event.evidence_text}"
             )

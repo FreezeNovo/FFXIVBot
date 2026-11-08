@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 import nonebot
 from ff14_core.config import AppConfig
+from ff14_core.storage import SCHEMA_VERSION
 from ff14_app.main import _run
 with patch.object(AppConfig, 'for_workspace', return_value=AppConfig(Path.cwd() / 'smoke.sqlite3')):
     with patch.object(nonebot, 'run'):
@@ -37,14 +38,14 @@ async def smoke():
     await _on_shutdown()
     assert not BACKGROUND_TASKS
     APPLICATION.store.validate_integrity()
-    assert APPLICATION.store.get_meta('schema_version') == '22'
+    assert APPLICATION.store.get_meta('schema_version') == SCHEMA_VERSION
 # Windows constructs its event-loop wakeup socket via a local connection.
 # Construct that loop before blocking application network calls.
 with asyncio.Runner() as runner:
     runner.get_loop()
     with patch('socket.socket.connect', side_effect=AssertionError('No external network')):
         runner.run(smoke())
-print('schema22 lifecycle, loopback binding, 8 WebUI routes, shutdown and integrity: PASS')
+print('current schema lifecycle, loopback binding, 8 WebUI routes, shutdown and integrity: PASS')
 '''
         with tempfile.TemporaryDirectory() as directory:
             # Windows needs its system/temp directories; never inherit bot config.

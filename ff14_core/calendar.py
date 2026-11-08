@@ -52,15 +52,15 @@ class CalendarQueryService:
             state = evaluate_freshness(self._store.get_event_verification(entry.source_id,entry.document_id),current,settings)
             entry = replace(entry,freshness_state=state.state,last_verified_at=state.last_success_at,age_seconds=state.age_seconds,verification_warning=state.warning)
             start = datetime.fromisoformat(entry.start_at).astimezone(local_now.tzinfo)
-            end = datetime.fromisoformat(entry.end_at).astimezone(local_now.tzinfo)
-            relevant = start <= local_now < end or local_now < start <= local_now+timedelta(minutes=policy.upcoming_window_minutes)
+            end = datetime.fromisoformat(entry.end_at).astimezone(local_now.tzinfo) if entry.end_at else None
+            relevant = (start <= local_now and (end is None or local_now < end)) or local_now < start <= local_now+timedelta(minutes=policy.upcoming_window_minutes)
             if relevant:matched+=1
             if relevant and automatic and state.state in {'stale','unverified'}:
                 excluded+=1
                 diagnostic(stage="freshness",source_id=entry.source_id,document_id=entry.document_id,target_id=target.target_id,action="exclude",error=state.state)
                 continue
-            if start <= local_now < end:
-                if end <= local_now + timedelta(minutes=policy.ending_window_minutes):
+            if start <= local_now and (end is None or local_now < end):
+                if end is not None and end <= local_now + timedelta(minutes=policy.ending_window_minutes):
                     ending.append(entry)
                 else:
                     ongoing.append(entry)
@@ -150,10 +150,13 @@ class ActivityDigestRenderer:
             timestamp = (
                 entry.end_at if time_label in {"进行至", "结束时间"} else entry.start_at
             )
-            moment = datetime.fromisoformat(timestamp).astimezone(ZoneInfo("Asia/Shanghai"))
-            display_time = f"{moment.year}/{moment.month}/{moment.day}" if entry.precision=="day" else f"{moment.year}/{moment.month}/{moment.day} {moment:%H:%M}"
             lines.append(f"{_region_prefix(entry.region)}-{entry.title}")
-            lines.append(f"{time_label}: {display_time} 北京时间")
+            if timestamp is not None:
+                moment = datetime.fromisoformat(timestamp).astimezone(ZoneInfo("Asia/Shanghai"))
+                display_time = f"{moment.year}/{moment.month}/{moment.day}" if entry.precision=="day" else f"{moment.year}/{moment.month}/{moment.day} {moment:%H:%M}"
+                lines.append(f"{time_label}: {display_time} 北京时间")
+            if entry.end_at is None:
+                lines.append("结束时间待定：" + entry.end_condition)
             if entry.verification_warning:
                 lines.append("核实提示："+entry.verification_warning)
             elif entry.last_verified_at:

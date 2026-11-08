@@ -60,7 +60,7 @@ class EventCandidate:
     label: str
     evidence_text: str
     start_at: str
-    end_at: str
+    end_at: str | None
     timezone: str
     confidence: str
     region: str = "cn"
@@ -68,6 +68,11 @@ class EventCandidate:
     url: str | None = None
     precision: str = "minute"
     time_assumption: str = ""
+    end_condition: str = ""
+
+    def __post_init__(self) -> None:
+        if self.end_at is None and (not self.end_condition.strip() or self.kind == "maintenance"):
+            raise ValueError("未知结束时间必须保留结束条件，维护必须有明确起止时间")
 
 
 @dataclass(frozen=True)
@@ -101,7 +106,7 @@ class CalendarEntry:
     classification_label: str
     routing_label: str
     start_at: str
-    end_at: str
+    end_at: str | None
     evidence_text: str
     region: str = "cn"
     classification: str = "unclassified"
@@ -111,6 +116,7 @@ class CalendarEntry:
     last_verified_at: str | None = None
     age_seconds: float | None = None
     verification_warning: str | None = None
+    end_condition: str = ""
 
 
 @dataclass(frozen=True)

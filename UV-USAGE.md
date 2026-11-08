@@ -1,6 +1,6 @@
 # UV 使用约束
 
-状态：当前 NoneBot2 应用运行说明，更新于 2026-11-05。当前代码版本为 `0.3.0`，发行限制见 [`CHANGELOG.md`](CHANGELOG.md)，恢复开发核查见 [`TODO.md`](TODO.md)。
+状态：当前 NoneBot2 应用运行说明，更新于 2026-11-09。当前代码版本为 `0.3.1`，发行限制见 [`CHANGELOG.md`](CHANGELOG.md)，恢复开发核查见 [`TODO.md`](TODO.md)。
 
 虚拟环境由 UV 按 `pyproject.toml` 和 `uv.lock` 管理。2026-11-02 起，当前工作区开发与离线基线检查使用 Linux `.venv-linux`。2026-11-06 确认实际部署目标为 Windows 服务器，按 [`WINDOWS-DEPLOYMENT.md`](WINDOWS-DEPLOYMENT.md) 在目标机器独立重建 `.venv`；当前工作区的旧 Windows 环境不删除或覆盖，也不能视为可用部署环境。两个环境均不进入版本控制，不能跨平台复制。
 
@@ -27,7 +27,7 @@ Linux 下运行 `uv sync` / `uv run` 时显式指定 `UV_PROJECT_ENVIRONMENT=.ve
 
 ## Windows 服务器环境与检查
 
-解压部署包可普通双击 `Start-FFXIVBot.cmd`，自动安装当前用户范围的 uv/Python 和锁定依赖，执行检查并在确认后启动。`Start-FFXIVBot.cmd -CheckOnly` 只准备环境和验证，不启动业务任务。配置、按需 UAC 与备份预演见 [快速开始](WINDOWS-QUICKSTART.md)；打包命令为 `.venv-linux/bin/python scripts/build-windows-package.py --output /tmp/FFXIVBot-0.3.0-windows.zip`，输出须尚不存在，不打包本地状态。
+解压部署包可普通双击 `Start-FFXIVBot.cmd`，自动安装当前用户范围的 uv/Python 和锁定依赖，执行检查并在确认后启动。`Start-FFXIVBot.cmd -CheckOnly` 只准备环境和验证，不启动业务任务。配置、按需 UAC 与备份预演见 [快速开始](WINDOWS-QUICKSTART.md)；打包命令为 `.venv-linux/bin/python scripts/build-windows-package.py --output /tmp/FFXIVBot-0.3.1-windows.zip`，输出须尚不存在，不打包本地状态。
 
 安装、环境重建、完整离线检查及开机自启见 [`WINDOWS-DEPLOYMENT.md`](WINDOWS-DEPLOYMENT.md)。2026-11-09修正版已在目标LTSC临时目录通过依赖同步与151项离线测试；不代表真实应用已上线。启动器使用已探测到的完整Python补丁版本创建环境，避免uv minor版本联接被系统拒绝。以下命令在服务器项目根目录执行，当前 Linux 开发入口保持不变：
 
@@ -75,11 +75,21 @@ Windows 将解释器替换为 `.\.venv\Scripts\python.exe`，其余参数相同�
 
 ## P3 schema 22 升级与恢复
 
-当前0.3.0代码使用 schema `22`，2026-11-09用户已在Windows部署，运行库schema22与基本运行状态经 [只读检查](.scratch/windows-deployment/runtime-status-2026-11-09.md)确认；本轮未执行迁移或重启。固定脱敏fixture与真实库的独立副本此前已验证迁移。2026-11-05任务12在新建隔离验收库完成受控真实消息测试，当时Linux既有库仍为schema16且未改变，见 [受控报告](.scratch/p3-news-and-global/controlled-acceptance.md)。其他数据库的升级/启动仍需确认精确目标、备份、副本预演及消息范围；不要用正常启动代替离线预演。
+历史0.3.0代码使用 schema `22`，2026-11-09用户已在Windows部署，运行库schema22与基本运行状态经 [只读检查](.scratch/windows-deployment/runtime-status-2026-11-09.md)确认；本轮未执行迁移或重启。固定脱敏fixture与真实库的独立副本此前已验证迁移。2026-11-05任务12在新建隔离验收库完成受控真实消息测试，当时Linux既有库仍为schema16且未改变，见 [受控报告](.scratch/p3-news-and-global/controlled-acceptance.md)。其他数据库的升级/启动仍需确认精确目标、备份、副本预演及消息范围；不要用正常启动代替离线预演。
 
 使用上节同一 `ff14_app.migration_preview` 命令，只读复制源库到全新目标后迁移。16→22保留快照、策略、查询授权、已发送窗口、unknown及attempts；区域转换为原单元素集合，公告默认关闭。迁移不填造逐活动核实时间，也不从当前标题伪造历史比较字段；旧活动首次有效复查后才取得主动展示资格。
 
 版本化原始备份为 `.pre-v16-to-v22.bak`（源版本不同则16相应变化），首次生成后不覆盖；`.pre-migration.bak`为最近一次迁移前副本。中断后可重试，拒绝更高版本自动降级。恢复时沿用上节的停应用、保留失败库/WAL/SHM、在新目录恢复备份及完整性/外键检查流程。回退代码须配套对应旧schema备份；不可将22库交给16代码。本轮备份恢复演练仅在临时目录完成。
+
+## schema 23 升级与恢复
+
+当前0.3.1使用schema `23`。22→23在事务中保留候选全部既有字段，只允许`end_at`为空并新增`end_condition`；来源快照、策略、文章版本、账本和attempts保持不变。不使用伪造的远期结束日期。候选的展示规则见 [GOAL](GOAL.md#用户可见的可信度规则)。
+
+升级前停止FFXIVBot、备份代码及完整本地状态，先使用上节`ff14_app.migration_preview`命令在不存在的新路径预演，预期`preview_schema: 23`。本轮仅验证脱敏22库与临时库的迁移、完整性/外键、保留、重入、中断回滚和备份不可覆盖；Windows运行库尚未升级，目标Windows需重新离线检查。
+
+22→23原始备份为`.pre-v22-to-v23.bak`，`.pre-migration.bak`仍为最近尝试前备份；若从16等其他版本直接升级，版本化名称使用真实源版本。回退必须同时恢复旧代码与匹配的原始旧schema备份，不能把23库交给schema22代码。恢复与WAL处理沿用上文，不删除数据库或账本。
+
+`china-time-v4`升级后，已缓存国服文章会按现有有界队列重新复查，无需手动全量回放；成功后394486即可生成结束待定的活动。尚未完成复查时不能宣称已经入库。本任务不执行正式库重解析、重启或真实群投递。
 
 ## P3 运行参数与诊断
 

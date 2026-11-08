@@ -62,7 +62,8 @@ class WindowsDeploymentTests(unittest.TestCase):
         self.assertNotEqual(backup, second)
         self.assertEqual(sha256(database.read_bytes()).digest(), before)
         self.assertEqual(StateStore(backup / 'before.sqlite3').get_meta('schema_version'), '16')
-        self.assertEqual(StateStore(backup / 'preview.sqlite3').get_meta('schema_version'), '22')
+        from ff14_core.storage import SCHEMA_VERSION
+        self.assertEqual(StateStore(backup / 'preview.sqlite3').get_meta('schema_version'), SCHEMA_VERSION)
         self.assertEqual((backup / 'connection.env').read_bytes(), (self.root / '.env').read_bytes())
         StateStore(backup / 'before.sqlite3').validate_integrity()
 

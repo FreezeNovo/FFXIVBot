@@ -1,7 +1,7 @@
 """国服官方新闻正文的保守时间区间解析器。
 
-只接受白名单语义标签后的明确起止时间。文章发布时间、标题中的日期、
-“即日起”以及仅提供开始时间的公告都不能被推断为可提醒的活动区间。
+只接受白名单语义标签后的明确起止时间，或明确起点与已支持的结束条件。
+文章发布时间、“即日起”和仅提供开始时间的公告不能被推断为活动区间。
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from .source_models import EventCandidate
 
 
 CHINA_TIMEZONE = ZoneInfo("Asia/Shanghai")
-PARSER_VERSION = "china-time-v3"
+PARSER_VERSION = "china-time-v4"
 
 # 这些标签来自当前缓存的国服官网正文。新标签必须先以真实文章 fixture 验证，
 # 不使用宽泛的“任意 XX 时间”规则，避免把说明文字误认为活动时间。
@@ -65,6 +65,12 @@ _DATE_RANGE_PATTERN = re.compile(
     rf"(?P<label>{_LABEL_PATTERN})\s*[：:]\s*"
     rf"(?P<start>{_DATE_ONLY_TEXT})\s*{_RANGE_SEPARATOR}\s*"
     rf"(?P<end>{_DATE_ONLY_TEXT})"
+)
+# 394486 的原文结束条件；只保存条件，不推测版本上线日期。
+_CONDITIONAL_RANGE_PATTERN = re.compile(
+    rf"(?P<label>{_LABEL_PATTERN})\s*[：:]\s*"
+    rf"(?P<start>{_FULL_DATETIME_TEXT})\s*{_RANGE_SEPARATOR}\s*"
+    r"(?P<condition>\d+\.\d+(?:\.\d+)?\s*版本更新维护前)"
 )
 _FULL_DATETIME_PATTERN = re.compile(
     r"(?P<year>\d{4})\s*(?:年|[./-])\s*"
@@ -119,7 +125,7 @@ def parse_event_candidates(
     title: str,
     content_text: str,
 ) -> tuple[EventCandidate, ...]:
-    """从带白名单标签的完整起止时间中生成候选，不进行时间补全推断。"""
+    """从明确时间或已支持的结束条件生成候选，不推测未知日期。"""
 
     candidates: list[EventCandidate] = []
     seen_candidate_ids: set[str] = set()
@@ -192,6 +198,29 @@ def parse_event_candidates(
                 time_assumption="仅日期，按Asia/Shanghai日边界显示，不具备精确提醒资格",
             )
         )
+    for match in _CONDITIONAL_RANGE_PATTERN.finditer(content_text):
+        label = match.group("label")
+        kind = _LABEL_KIND[label]
+        if kind == "maintenance":
+            continue
+        try:
+            start = _parse_full_time(match.group("start"))
+        except ValueError:
+            continue
+        condition = match.group("condition")
+        candidate_id = hashlib.sha256(
+            f"{PARSER_VERSION}|{kind}|{label}|{start.isoformat()}|{condition}".encode("utf-8")
+        ).hexdigest()[:20]
+        if candidate_id in seen_candidate_ids:
+            continue
+        seen_candidate_ids.add(candidate_id)
+        candidates.append(EventCandidate(
+            source_id=source_id, document_id=document_id, title=title,
+            candidate_id=candidate_id, kind=kind, label=label,
+            evidence_text=match.group(0), start_at=start.isoformat(), end_at=None,
+            timezone="Asia/Shanghai", confidence="high", end_condition=condition,
+            time_assumption="开始时间明确；结束时间待定，保留原文条件，不推测版本日期",
+        ))
     return tuple(candidates)
 
 

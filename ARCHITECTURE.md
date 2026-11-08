@@ -1,6 +1,6 @@
 # FFXIVBot 架构设计
 
-状态：目标架构与当前边界，更新于 2026-11-05。产品范围见 [`GOAL.md`](GOAL.md)，实现顺序见 [`TODO.md`](TODO.md)。当前发行记录见 [`CHANGELOG.md`](CHANGELOG.md)。
+状态：目标架构与当前边界，更新于 2026-11-09。产品范围见 [`GOAL.md`](GOAL.md)，实现顺序见 [`TODO.md`](TODO.md)。当前发行记录见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ## 当前实现状态
 
@@ -101,6 +101,7 @@ CanonicalEvent -> NotificationCandidate -> Delivery
 - 活动区域是结构化 `region`，例如 `cn`、`global-na`、`global-eu`、`global-jp`、`global-oc`。
 - 分类使用稳定代码作为数据库身份；中文标签只用于显示，重命名不能丢失群策略。
 - 断言保存标题、时间、时区、分类、URL、提取方法、parser 版本、置信度和证据片段。
+- 当前schema 23允许活动候选`end_at=NULL`，配合`end_condition`保存已支持的原文结束条件；开始时间仍须明确，维护仍须有完整起止时间。开放区间由同一查询/renderer处理，未知结束不参与结束前窗口；不使用远期占位日期。迁移与回退见 [运行说明](UV-USAGE.md#schema-23-升级与恢复)。
 
 ### 更新与退化
 
@@ -185,7 +186,7 @@ SchedulePolicy/Event change
 
 初期继续使用 SQLite。当前实现使用标准库 `sqlite3`、可重复的增量建表/字段迁移、WAL 和
 SQLite Backup API；每次 schema 版本变化会先生成 `.pre-migration.bak` 以及不覆盖的版本化备份，并可通过完整性与
-外键检查验证恢复副本。schema 16 的历史处理继续保留；当前P3代码为 schema 22，新增设置、文章比较版本、公告scope/基线/批次、区域集合、核实与预查/故障周期。预演、备份和恢复见 [`UV-USAGE.md`](UV-USAGE.md#p3-schema-22-升级与恢复)。SQLAlchemy/Alembic 是可选实现，不是产品前置条件。
+外键检查验证恢复副本。schema 16 的历史处理继续保留；P3初版schema 22新增设置、文章比较版本、公告scope/基线/批次、区域集合、核实与预查/故障周期；当前schema 23增加未知结束及原文条件。预演、备份和恢复见 [`UV-USAGE.md`](UV-USAGE.md#schema-23-升级与恢复)。SQLAlchemy/Alembic 是可选实现，不是产品前置条件。
 
 目标数据范围：
 

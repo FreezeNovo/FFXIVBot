@@ -59,8 +59,8 @@ def install_p3_routes(app, store, page_shell):
     def settings_page():
         values = asdict(store.get_runtime_settings())
         labels = {'discovery_minutes':'新闻列表间隔（分钟）','preflight_minutes':'摘要复查提前量（分钟）','warning_hours':'数据年龄警告（小时）','stop_hours':'停止主动展示（小时）'}
-        fields=''.join(f'<label>{labels[key]} <input name="{key}" type="number" min="1" step="1" value="{value}" required></label><br>' for key,value in values.items())
-        return HTMLResponse(page_shell('运行设置', f'''<main><nav><a href="/access">群授权</a> <a href="/sources">来源状态</a> <a href="/articles">文章版本</a></nav><h1>运行设置</h1><form id="settings">{fields}<button>保存</button></form><pre id="status">{escape(json.dumps(settings(),ensure_ascii=False,indent=2))}</pre><script>document.querySelector('#settings').onsubmit=async(e)=>{{e.preventDefault();const data=Object.fromEntries([...new FormData(e.target)].map(([k,v])=>[k,Number(v)]));const r=await fetch('/api/runtime-settings',{{method:'PUT',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(data)}});document.querySelector('#status').textContent=await r.text();}};</script></main>'''))
+        fields=''.join(f'<label>{labels[key]} <input name="{key}" type="number" min="1" step="1" value="{value}" required></label>' for key,value in values.items())
+        return HTMLResponse(page_shell('运行设置', f'''<form id="settings" class="management-form">{fields}<button>保存</button></form><pre id="status">{escape(json.dumps(settings(),ensure_ascii=False,indent=2))}</pre><script>document.querySelector('#settings').onsubmit=async(e)=>{{e.preventDefault();const data=Object.fromEntries([...new FormData(e.target)].map(([k,v])=>[k,Number(v)]));const r=await fetch('/api/runtime-settings',{{method:'PUT',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(data)}});document.querySelector('#status').textContent=await r.text();}};</script>'''))
 
     @router.get('/sources',response_class=HTMLResponse)
     def sources_page():
@@ -68,13 +68,18 @@ def install_p3_routes(app, store, page_shell):
         from ff14_core.freshness import evaluate_freshness
         from datetime import timezone
         verifications=[]
-        for record in store.list_event_verifications():
+        records = store.list_event_verifications()
+        documents = {(d.source_id, d.document_id): d for source in {r['source_id'] for r in records}
+                     for d in store.get_source_documents(source, 100000)}
+        for record in records:
             state=evaluate_freshness(record,datetime.now(timezone.utc),store.get_runtime_settings())
             query='source_id='+quote(record['source_id'],safe='')+'&document_id='+quote(record['document_id'],safe='')
-            verifications.append(f'<tr><td><a href="/articles?{escape(query,quote=True)}">{escape(record["source_id"])} / {escape(record["document_id"])}</a></td><td>{escape(state.state)}</td><td>{escape(state.last_success_at or "未核实")}</td><td>{escape(state.last_attempt_at or "未知")}</td><td>{escape(state.warning or "有效")}</td></tr>')
+            document = documents.get((record['source_id'], record['document_id']))
+            original = f'<br><a href="{safe_link(document.url)}" rel="noreferrer">官方原文</a>' if document else ''
+            verifications.append(f'<tr><td><a href="/articles?{escape(query,quote=True)}">{escape(record["source_id"])} / {escape(record["document_id"])}</a>{original}</td><td>{escape(record["error_kind"] if record["error_kind"]=="manual_only" else state.state)}</td><td>{escape(state.last_success_at or "未核实")}</td><td>{escape(state.last_attempt_at or "未知")}</td><td>{escape(state.warning or "有效")}</td></tr>')
         with store._connection() as c:
             incidents=c.execute('SELECT target_id,episode,active,started_at,recovered_at FROM digest_incident ORDER BY started_at DESC').fetchall()
-        return HTMLResponse(page_shell('来源状态','<a href="/settings">运行设置</a><h1>来源状态</h1><table><tr><th>来源</th><th>最近尝试</th><th>最近成功</th><th>连续失败</th><th>结果</th></tr>'+rows+'</table><h2>逐活动核实</h2><table>'+''.join(verifications)+'</table><h2>摘要暂停周期</h2><pre>'+escape(json.dumps(incidents,ensure_ascii=False,indent=2))+'</pre>'))
+        return HTMLResponse(page_shell('来源状态','<div class="table-scroll"><table><tr><th>来源</th><th>最近尝试</th><th>最近成功</th><th>连续失败</th><th>结果</th></tr>'+rows+'</table></div><h2>逐活动核实</h2><div class="table-scroll"><table>'+''.join(verifications)+'</table></div><h2>摘要暂停周期</h2><pre>'+escape(json.dumps(incidents,ensure_ascii=False,indent=2))+'</pre>'))
 
     @router.get('/api/articles/normalization-preview')
     def normalization_preview():
@@ -83,7 +88,7 @@ def install_p3_routes(app, store, page_shell):
     @router.get('/articles',response_class=HTMLResponse)
     def articles_page(source_id: str | None=None, document_id: str | None=None):
         versions=store.get_document_versions(source_id,document_id)
-        body=['<a href="/access">群授权</a> <a href="/sources">来源状态</a><h1>文章版本</h1><p>仅比较图片引用；同地址下的图片内容替换无法检测。</p>']
+        body=['<p>仅比较图片引用；同地址下的图片内容替换无法检测。</p>']
         for version in versions:
             previous=next((v for v in versions if v.source_id==version.source_id and v.document_id==version.document_id and v.version_id<version.version_id),None)
             evidence=store.get_time_evidence(version.version_id)
@@ -118,6 +123,6 @@ def install_p3_routes(app, store, page_shell):
             regions=''.join(f'<label><input type="checkbox" name="regions" value="{r}"{" checked" if r in policy.regions else ""}>{label}</label>' for r,label in [('cn','国服'),('global-na','NA')])
             categories=''.join(f'<label><input type="checkbox" name="categories" value="{code}"{" checked" if code in policy.categories else ""}>{code}</label>' for code in ANNOUNCEMENT_CATEGORIES)
             preview=AnnouncementWorkflow(store).preview(target)
-            rows.append(f'<form data-news-group="{escape(target.provider_target_id,quote=True)}"><h2>服务群 {escape(target.provider_target_id)}</h2><label><input type="checkbox" name="enabled"{" checked" if policy.enabled else ""}>公告订阅</label><fieldset><legend>区域（空选不订阅）</legend>{regions}</fieldset><fieldset><legend>分类（官方稳定代码）</legend>{categories}</fieldset><select name="mode"><option value="immediate"{" selected" if policy.mode=="immediate" else ""}>逐条即时</option><option value="digest"{" selected" if policy.mode=="digest" else ""}>每日汇总</option></select><label>北京时间 <input name="time" type="time" value="{policy.digest_hour:02}:{policy.digest_minute:02}" required></label><button>保存</button><output></output><details><summary>已知文章预览，不代表待发资格</summary><pre>{escape(preview)}</pre></details></form>')
+            rows.append(f'<form class="management-form news-form" data-news-group="{escape(target.provider_target_id,quote=True)}"><h2>服务群 {escape(target.provider_target_id)}</h2><label><input type="checkbox" name="enabled"{" checked" if policy.enabled else ""}>公告订阅</label><fieldset><legend>区域（空选不订阅）</legend>{regions}</fieldset><fieldset><legend>分类（官方稳定代码）</legend>{categories}</fieldset><select name="mode"><option value="immediate"{" selected" if policy.mode=="immediate" else ""}>逐条即时</option><option value="digest"{" selected" if policy.mode=="digest" else ""}>每日汇总</option></select><label>北京时间 <input name="time" type="time" value="{policy.digest_hour:02}:{policy.digest_minute:02}" required></label><button>保存</button><output></output><details><summary>已知文章预览，不代表待发资格</summary><pre>{escape(preview)}</pre></details></form>')
         script="""<script>document.querySelectorAll('[data-news-group]').forEach(form=>{form.onsubmit=async e=>{e.preventDefault();const f=new FormData(form),t=f.get('time').split(':').map(Number);const body={enabled:f.has('enabled'),regions:f.getAll('regions'),categories:f.getAll('categories'),mode:f.get('mode'),digest_hour:t[0],digest_minute:t[1]};const r=await fetch('/api/news/'+encodeURIComponent(form.dataset.newsGroup),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});form.querySelector('output').textContent=r.ok?'已保存':await r.text();};});</script>"""
-        return HTMLResponse(page_shell('公告订阅','<a href="/access">群授权</a> <a href="/deliveries">投递历史</a> <a href="/articles">文章版本</a><h1>公告订阅</h1><p>首次启用、重新开启及新增范围均建立生效点，不补发历史。维护使用独立流。</p>'+''.join(rows)+script))
+        return HTMLResponse(page_shell('公告订阅','<p>首次启用、重新开启及新增范围均建立生效点，不补发历史。维护使用独立流。</p>'+''.join(rows)+script))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import json
+import re
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass
@@ -28,8 +29,12 @@ from .source_models import (
     SourceHealth,
 )
 
-SCHEMA_VERSION = "22"
+SCHEMA_VERSION = "23"
 MIN_UPCOMING_WINDOW_MINUTES = 7 * 24 * 60
+
+
+def _optional_timestamp(value: str | None) -> str | None:
+    return _parse_timestamp(value).isoformat() if value is not None else None
 
 
 def utc_now_text() -> str:
@@ -343,7 +348,7 @@ class StateStore(P3StoreMethods):
             connection.execute(
                 "UPDATE activity_digest_policy SET upcoming_window_minutes = ? "
                 "WHERE upcoming_window_minutes > 0 AND upcoming_window_minutes < ?",
-                (MIN_UPCOMING_WINDOW_MINUTES, MIN_UPCOMING_WINDOW_MINUTES if self._read_schema_version() not in {"16","17","18","19","20","21","22"} else 0),
+                (MIN_UPCOMING_WINDOW_MINUTES, MIN_UPCOMING_WINDOW_MINUTES if self._read_schema_version() not in {"16","17","18","19","20","21","22","23"} else 0),
             )
             self._ensure_column(
                 connection,
@@ -381,6 +386,8 @@ class StateStore(P3StoreMethods):
                 "classification_reason",
                 "TEXT NOT NULL DEFAULT ''",
             )
+            if int(SCHEMA_VERSION) >= 23:
+                self._ensure_open_end_schema(connection)
             connection.execute(
                 "INSERT INTO app_meta(key, value) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -1255,7 +1262,7 @@ class StateStore(P3StoreMethods):
         ).isoformat(timespec="seconds")
         review_condition = (
             "detail.document_id IS NULL OR detail.fetched_at < ? "
-            "OR EXISTS (SELECT 1 FROM article_version av WHERE av.source_id=document.source_id AND av.document_id=document.document_id AND av.ready=0) OR detail.parse_status = 'degraded' OR document.title != (SELECT title FROM article_version v WHERE v.source_id=document.source_id AND v.document_id=document.document_id ORDER BY version_id DESC LIMIT 1)"
+            "OR EXISTS (SELECT 1 FROM article_version av WHERE av.source_id=document.source_id AND av.document_id=document.document_id AND av.ready=0) OR detail.parse_status = 'degraded' OR (detail.parse_status != 'manual_only' AND document.title != (SELECT title FROM article_version v WHERE v.source_id=document.source_id AND v.document_id=document.document_id ORDER BY version_id DESC LIMIT 1))"
         )
         parameters: list[object] = [source_id, stale_before]
         if parser_version is not None:
@@ -1344,7 +1351,7 @@ class StateStore(P3StoreMethods):
             # existing candidates remain the last-known-good snapshot until a
             # later successful observation replaces them.
             if candidates:
-                prior_created={(kind,_parse_timestamp(start).isoformat(),_parse_timestamp(end).isoformat()):created for kind,start,end,created in connection.execute('SELECT kind,start_at,end_at,created_at FROM event_candidate WHERE source_id=? AND document_id=?',(detail.source_id,detail.document_id))}
+                prior_created={(kind,_parse_timestamp(start).isoformat(),_optional_timestamp(end),condition):created for kind,start,end,condition,created in connection.execute('SELECT kind,start_at,end_at,end_condition,created_at FROM event_candidate WHERE source_id=? AND document_id=?',(detail.source_id,detail.document_id))}
                 connection.execute(
                     "DELETE FROM event_candidate WHERE source_id = ? AND document_id = ?",
                     (detail.source_id, detail.document_id),
@@ -1355,8 +1362,8 @@ class StateStore(P3StoreMethods):
                         "INSERT INTO event_candidate("
                         "source_id, document_id, candidate_id, kind, label, evidence_text, start_at, end_at, "
                         "timezone, confidence, region, classification, classification_label, routing, routing_label, "
-                        "classification_reason, parser_version, created_at,precision,time_assumption"
-                        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?,?)",
+                        "classification_reason, parser_version, created_at,precision,time_assumption,end_condition"
+                        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?,?,?)",
                         (
                             candidate.source_id,
                             candidate.document_id,
@@ -1365,7 +1372,7 @@ class StateStore(P3StoreMethods):
                             candidate.label,
                             candidate.evidence_text,
                             _parse_timestamp(candidate.start_at).isoformat(),
-                            _parse_timestamp(candidate.end_at).isoformat(),
+                            _optional_timestamp(candidate.end_at),
                             candidate.timezone,
                             candidate.confidence,
                             candidate.region,
@@ -1375,9 +1382,10 @@ class StateStore(P3StoreMethods):
                             classified.routing_label,
                             classified.reason,
                             parser_version,
-                            prior_created.get((candidate.kind,_parse_timestamp(candidate.start_at).isoformat(),_parse_timestamp(candidate.end_at).isoformat()),now),
+                            prior_created.get((candidate.kind,_parse_timestamp(candidate.start_at).isoformat(),_optional_timestamp(candidate.end_at),candidate.end_condition),now),
                             candidate.precision,
                             candidate.time_assumption,
+                            candidate.end_condition,
                         ),
                     )
 
@@ -1405,6 +1413,26 @@ class StateStore(P3StoreMethods):
                 (source_id, document_id),
             ).fetchone()
         return str(row[0]) if row is not None else None
+
+    def get_detail_parse_status(self, source_id: str, document_id: str) -> str | None:
+        with self._connection() as connection:
+            row = connection.execute('SELECT parse_status FROM source_document_detail WHERE source_id=? AND document_id=?',
+                                     (source_id, document_id)).fetchone()
+        return str(row[0]) if row else None
+
+    def record_detail_manual_only(self, document: SourceDocument, raw_payload: bytes, parser_version: str) -> None:
+        """保留跳转响应与最后有效快照，不将空正文解释为活动删除或有效核实。"""
+        now = utc_now_text()
+        reason = "官方跳转公告：外链正文需人工核查，未生成活动时间"
+        with self._connection() as connection:
+            connection.execute('INSERT OR IGNORE INTO source_snapshot(source_id,content_hash,fetched_at,http_status,payload) VALUES(?,?,?,200,?)',
+                (document.source_id + '/redirect/' + document.document_id, sha256(raw_payload).hexdigest(), now, raw_payload))
+            connection.execute("INSERT INTO source_document_detail(source_id,document_id,content_hash,fetched_at,content_html,content_text,parse_status,parser_error,candidate_count,parser_version) "
+                "VALUES(?,?,'',?,'','','manual_only',?,0,?) ON CONFLICT(source_id,document_id) DO UPDATE SET "
+                "fetched_at=excluded.fetched_at,parse_status='manual_only',parser_error=excluded.parser_error,parser_version=excluded.parser_version",
+                (document.source_id, document.document_id, now, reason, parser_version))
+        self.record_verification_attempt(document.source_id, document.document_id, error=reason, error_kind='manual_only')
+        self.finish_article_observation(document.source_id, document.document_id)
 
     def record_detail_parse_failure(
         self, *, source_id: str, document_id: str, error: str
@@ -1454,7 +1482,7 @@ class StateStore(P3StoreMethods):
                 "candidate.timezone, candidate.confidence, candidate.region, candidate.created_at, "
                 "candidate.classification, "
                 "candidate.classification_label, candidate.routing, candidate.routing_label, "
-                "candidate.classification_reason, candidate.precision, candidate.time_assumption "
+                "candidate.classification_reason, candidate.precision, candidate.time_assumption, candidate.end_condition "
                 "FROM event_candidate AS candidate "
                 "JOIN source_document AS document "
                 "ON document.source_id = candidate.source_id AND document.document_id = candidate.document_id "
@@ -1473,12 +1501,13 @@ class StateStore(P3StoreMethods):
                     label=str(row[6]),
                     evidence_text=str(row[7]),
                     start_at=str(row[8]),
-                    end_at=str(row[9]),
+                    end_at=str(row[9]) if row[9] is not None else None,
                     timezone=str(row[10]),
                     confidence=str(row[11]),
                     region=str(row[12]),
                     created_at=str(row[13]) if row[13] is not None else None,
                     precision=str(row[19]),time_assumption=str(row[20]),
+                    end_condition=str(row[21]),
                 ),
                 classification=str(row[14]),
                 classification_label=str(row[15]),
@@ -1570,14 +1599,14 @@ class StateStore(P3StoreMethods):
             rows = connection.execute(
                 "SELECT candidate.document_id, document.title, document.url, candidate.classification_label, "
                 "candidate.routing_label, candidate.start_at, candidate.end_at, candidate.evidence_text, "
-                "candidate.region, candidate.classification, candidate.source_id,candidate.precision "
+                "candidate.region, candidate.classification, candidate.source_id,candidate.precision,candidate.end_condition "
                 "FROM event_candidate AS candidate "
                 "JOIN source_document AS document "
                 "ON document.source_id = candidate.source_id AND document.document_id = candidate.document_id "
                 "LEFT JOIN calendar_category_policy AS policy "
                 "ON policy.classification_label = candidate.classification_label "
                 f"WHERE julianday(candidate.start_at) {start_operator} julianday(?) "
-                "AND julianday(candidate.end_at) >= julianday(?) "
+                "AND (candidate.end_at IS NULL OR julianday(candidate.end_at) >= julianday(?)) "
                 + filter_sql
                 + " ORDER BY candidate.start_at ASC, candidate.document_id ASC",
                 parameters,
@@ -1612,6 +1641,28 @@ class StateStore(P3StoreMethods):
             page_size=page_size,
             total_count=total_count,
         )
+
+    @staticmethod
+    def _ensure_open_end_schema(connection: sqlite3.Connection) -> None:
+        """23：事务内保留全部候选字段，仅允许结束时间为空并保存原文条件。"""
+        StateStore._ensure_column(connection, "event_candidate", "end_condition", "TEXT NOT NULL DEFAULT ''")
+        columns = connection.execute('PRAGMA table_info(event_candidate)').fetchall()
+        if not next(row[3] for row in columns if row[1] == 'end_at'):
+            return
+        original_sql = connection.execute("SELECT sql FROM sqlite_master WHERE name='event_candidate'").fetchone()[0]
+        create_sql = original_sql.replace('event_candidate', 'event_candidate_v23', 1)
+        create_sql, count = re.subn(r'\bend_at\s+TEXT\s+NOT NULL',
+            "end_at TEXT CHECK (end_at IS NOT NULL OR (kind != 'maintenance' AND length(trim(end_condition)) > 0))",
+            create_sql, count=1, flags=re.I)
+        if count != 1:
+            raise ValueError('无法识别活动候选结束时间列，保留旧表并中止迁移')
+        indexes = [row[0] for row in connection.execute("SELECT sql FROM sqlite_master WHERE tbl_name='event_candidate' AND type='index' AND sql IS NOT NULL")]
+        connection.execute(create_sql)
+        connection.execute('INSERT INTO event_candidate_v23 SELECT * FROM event_candidate')
+        connection.execute('DROP TABLE event_candidate')
+        connection.execute('ALTER TABLE event_candidate_v23 RENAME TO event_candidate')
+        for sql in indexes:
+            connection.execute(sql)
 
     @staticmethod
     def _ensure_notification_status_schema(connection: sqlite3.Connection) -> None:
@@ -1719,12 +1770,13 @@ def _calendar_entry_from_row(row: tuple[object, ...]) -> CalendarEntry:
         classification_label=str(row[3]),
         routing_label=str(row[4]),
         start_at=str(row[5]),
-        end_at=str(row[6]),
+        end_at=str(row[6]) if row[6] is not None else None,
         evidence_text=str(row[7]),
         region=str(row[8]) if len(row) > 8 else "cn",
         classification=str(row[9]) if len(row) > 9 else "unclassified",
         source_id=str(row[10]) if len(row)>10 else "china_news_api",
         precision=str(row[11]) if len(row)>11 else "unknown",
+        end_condition=str(row[12]) if len(row)>12 else "",
     )
 
 

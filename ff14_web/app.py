@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta
 from html import escape
 from pathlib import Path
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
@@ -349,13 +350,13 @@ def create_app(store: StateStore | None = None) -> FastAPI:
         return {"status": "ok"}
 
     from .p3 import install_p3_routes
-    install_p3_routes(app, store, _page_shell)
+    install_p3_routes(app, store, _management_page_shell)
     return app
 
 
 def _parse_month(value: str | None) -> CalendarMonth:
     if value is None:
-        today = date.today()
+        today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
         first_day = today.replace(day=1)
     else:
         try:
@@ -377,8 +378,9 @@ def _render_calendar(
 ) -> str:
     entries_by_day: dict[date, list[CalendarEntry]] = {}
     for entry in entries:
-        event_start = datetime.fromisoformat(entry.start_at).date()
-        event_end = datetime.fromisoformat(entry.end_at).date()
+        event_start = datetime.fromisoformat(entry.start_at).astimezone(ZoneInfo("Asia/Shanghai")).date()
+        event_end = (datetime.fromisoformat(entry.end_at).astimezone(ZoneInfo("Asia/Shanghai")).date()
+                     if entry.end_at else calendar_month.next_month - timedelta(days=1))
         visible_start = max(event_start, calendar_month.first_day)
         visible_end = min(event_end, calendar_month.next_month - timedelta(days=1))
         current_day = visible_start
@@ -391,13 +393,14 @@ def _render_calendar(
     last_visible_day = last_month_day + timedelta(days=6 - last_month_day.weekday())
     days: list[str] = []
     current_day = first_visible_day
+    today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
     while current_day <= last_visible_day:
         day_events = entries_by_day.get(current_day, [])
         event_html = "".join(_render_calendar_entry(entry, current_day) for entry in day_events)
         classes = "day-cell"
         if current_day.month != calendar_month.first_day.month:
             classes += " outside-month"
-        if current_day == date.today():
+        if current_day == today:
             classes += " today"
         days.append(
             f'<section class="{classes}"><div class="day-number">{current_day.day}</div>{event_html}</section>'
@@ -406,6 +409,13 @@ def _render_calendar(
 
     previous = calendar_month.previous_month.strftime("%Y-%m")
     following = calendar_month.next_month.strftime("%Y-%m")
+    pending_ends = ''.join(
+        f'<li><a href="{escape(entry.url, quote=True)}" target="_blank" rel="noreferrer">'
+        f'{escape(entry.title)}</a>：{escape(entry.end_condition)}</li>'
+        for entry in entries if entry.end_at is None
+    )
+    pending_notice = (f'<aside class="calendar-notice"><strong>结束时间待定</strong><ul>{pending_ends}</ul></aside>'
+                      if pending_ends else '')
     return f"""
       <main class="app-shell">
         <header class="topbar">
@@ -421,6 +431,7 @@ def _render_calendar(
                 <a class="icon-button" href="/?month={following}" aria-label="下个月">&rarr;</a>
               </div>
             </header>
+            {pending_notice}
             <div class="weekday-row"><span>周一</span><span>周二</span><span>周三</span><span>周四</span><span>周五</span><span>周六</span><span>周日</span></div>
             <div class="month-grid">{''.join(days)}</div>
           </section>
@@ -435,13 +446,15 @@ def _render_calendar(
 
 
 def _render_calendar_entry(entry: CalendarEntry, current_day: date) -> str:
-    start_day = datetime.fromisoformat(entry.start_at).date()
-    start_time = datetime.fromisoformat(entry.start_at).strftime("%H:%M")
+    start = datetime.fromisoformat(entry.start_at).astimezone(ZoneInfo("Asia/Shanghai"))
+    start_day = start.date()
+    start_time = start.strftime("%H:%M")
     return (
         f'<a class="calendar-entry category-{_color_key(entry.classification_label)}" '
         f'href="{escape(entry.url, quote=True)}" target="_blank" rel="noreferrer" '
         f'title="{escape(entry.evidence_text, quote=True)}">'
-        f'<span>{start_time if current_day == start_day else ""}</span>{escape(entry.title)}</a>'
+        f'<span>{start_time if current_day == start_day else ""}</span>'
+        f'{escape(entry.title)}{" · 结束待定" if entry.end_at is None else ""}</a>'
     )
 
 
@@ -619,9 +632,11 @@ def _render_digest_window_options(
     )
 
 
-def _format_range(start_at: str, end_at: str) -> str:
-    start = datetime.fromisoformat(start_at)
-    end = datetime.fromisoformat(end_at)
+def _format_range(start_at: str, end_at: str | None) -> str:
+    start = datetime.fromisoformat(start_at).astimezone(ZoneInfo("Asia/Shanghai"))
+    if end_at is None:
+        return f"{start:%Y-%m-%d %H:%M} 起，结束时间待定"
+    end = datetime.fromisoformat(end_at).astimezone(ZoneInfo("Asia/Shanghai"))
     return f"{start:%Y-%m-%d %H:%M} 至 {end:%Y-%m-%d %H:%M}"
 
 
@@ -702,6 +717,18 @@ def _page_shell(title: str, body: str) -> str:
 </head>
 <body>{body}</body>
 </html>"""
+
+
+def _management_page_shell(title: str, body: str) -> str:
+    links = (("/", "日历"), ("/access", "群授权"), ("/news", "公告"),
+             ("/settings", "运行设置"), ("/sources", "来源状态"),
+             ("/articles", "文章版本"), ("/deliveries", "投递记录"))
+    navigation = ''.join(f'<a href="{url}">{label}</a>' for url, label in links)
+    return _page_shell(title, f'''<main class="app-shell management-shell">
+      <header class="topbar"><a class="brand" href="/">FF14 活动日历</a>
+      <nav class="topnav" aria-label="管理导航">{navigation}</nav></header>
+      <section class="management-panel"><header class="access-header"><h1>{escape(title)}</h1></header>
+      {body}</section></main>''')
 
 
 _POLICY_SCRIPT = """
@@ -909,6 +936,8 @@ h2 { font-size: 15px; color: #2e3a38; }
 .day-number { display: grid; width: 25px; height: 25px; place-items: center; margin: 0 0 5px auto; border-radius: 50%; color: #41504d; font-size: 12px; }
 .calendar-entry { display: block; overflow: hidden; margin: 3px 0; border-left: 3px solid; border-radius: 3px; background: #f4f5f2; padding: 3px 4px; color: #263432; font-size: 12px; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; }
 .calendar-entry span { margin-right: 3px; font-variant-numeric: tabular-nums; }
+.calendar-notice { margin-bottom: 14px; padding: 10px 12px; border-left: 3px solid #c58d24; background: #f3f1e7; color: #59604d; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.calendar-notice ul { margin: 4px 0 0; padding-left: 20px; }
 .category-coral { border-color: #d96d55; }.category-teal { border-color: #218d86; }.category-gold { border-color: #c58d24; }.category-rose { border-color: #b25572; }.category-green { border-color: #5c9a62; }.category-blue { border-color: #4b7fc3; }
 .policy-panel { align-self: start; border-top: 3px solid #173d39; padding-top: 12px; }
 .policy-panel h2 { margin-bottom: 10px; }
@@ -922,6 +951,36 @@ h2 { font-size: 15px; color: #2e3a38; }
 .review-list { display: grid; gap: 0; }.review-entry { border-bottom: 1px solid #d9dfd8; padding: 18px 0; }.review-meta { display: flex; gap: 9px; color: #6c7774; font-size: 12px; }.tag { border-left: 3px solid; background: #f0f3ef; padding: 2px 6px; border-radius: 3px; color: #3b4745; }.review-entry h2 { margin: 9px 0 6px; font-size: 17px; }.review-entry time { color: #356e67; font-size: 13px; font-variant-numeric: tabular-nums; }.review-entry p { margin: 9px 0 0; color: #596562; font-size: 13px; line-height: 1.5; }
 .pagination { display: flex; align-items: center; justify-content: space-between; padding-top: 20px; color: #315f59; font-size: 14px; }.pagination a[aria-disabled="true"] { color: #9aa49f; pointer-events: none; }
 .access-shell { max-width: 1100px; }.access-panel { padding-top: 26px; }.access-header { border-bottom: 1px solid #d9dfd8; padding-bottom: 13px; }.setting-section { padding: 20px 0; border-bottom: 1px solid #d9dfd8; }.setting-section h2 { margin-bottom: 12px; }.setting-row { display: flex; align-items: center; gap: 10px; }.field-label { min-width: 64px; color: #596562; font-size: 14px; }.setting-row input[type="text"], .setting-row input:not([type]) { width: min(280px, 100%); height: 36px; border: 1px solid #cbd5cf; border-radius: 5px; background: #fff; padding: 0 9px; color: #202b2a; font: inherit; }.setting-row button, .remove-target { min-height: 34px; border: 1px solid #315f59; border-radius: 5px; background: #315f59; padding: 0 12px; color: #fff; font: inherit; cursor: pointer; }.setting-row button:disabled, .remove-target:disabled { cursor: wait; opacity: .6; }.inline-toggle { display: inline-flex; align-items: center; gap: 5px; color: #475451; font-size: 14px; white-space: nowrap; }.inline-toggle input, .classification-toggle input { width: 16px; height: 16px; accent-color: #1d776f; }.target-list { border-top: 1px solid #d9dfd8; }.target-row { border-bottom: 1px solid #d9dfd8; padding: 13px 0; }.target-summary { display: flex; min-height: 34px; align-items: center; gap: 14px; }.target-id { flex: 1; color: #263432; font-variant-numeric: tabular-nums; }.digest-settings { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 11px 0 0; padding: 11px 0 0; border-top: 1px solid #edf0eb; }.digest-field { display: grid; gap: 5px; color: #596562; font-size: 12px; }.digest-field select, .digest-field input[type="time"] { min-width: 108px; min-height: 32px; border: 1px solid #cbd5cf; border-radius: 5px; background: #fff; padding: 0 6px; color: #35423f; font: inherit; }.classification-fields { min-width: 235px; margin: 0; border: 0; padding: 0; }.classification-fields legend { padding: 0; color: #596562; font-size: 12px; }.classification-list { display: flex; flex-wrap: wrap; gap: 6px 10px; padding-top: 5px; }.classification-toggle { display: inline-flex; align-items: center; gap: 4px; color: #475451; font-size: 13px; white-space: nowrap; }.remove-target { border-color: #b25572; background: #fff; color: #9a3452; }.access-message { min-height: 20px; margin-top: 15px; color: #356e67; font-size: 14px; }.access-message.error { color: #a34242; }
+.topnav { flex-wrap: wrap; }
+.management-shell { max-width: 1200px; }
+.management-panel { padding-top: 26px; min-width: 0; }
+.management-panel .access-header { margin-bottom: 20px; }
+.management-panel h2 { margin-top: 24px; }
+.management-panel p { color: #596562; line-height: 1.6; }
+.management-panel a:not(.topnav a) { color: #315f59; }
+.management-form { display: flex; flex-wrap: wrap; align-items: end; gap: 16px; margin-bottom: 20px; }
+.management-form > label { display: grid; gap: 7px; color: #475451; font-size: 14px; }
+.management-form input:not([type="checkbox"]), .management-form select { min-height: 36px; max-width: 100%; border: 1px solid #cbd5cf; border-radius: 5px; background: #fff; padding: 5px 9px; color: #202b2a; font: inherit; }
+.management-form input[type="number"] { width: 140px; }
+.management-form input[type="checkbox"] { width: 16px; height: 16px; accent-color: #1d776f; }
+.management-form button { min-height: 36px; border: 1px solid #315f59; border-radius: 5px; background: #315f59; padding: 6px 16px; color: #fff; font: inherit; cursor: pointer; }
+.management-form output { flex-basis: 100%; color: #356e67; }
+.news-form { padding: 0 0 24px; border-bottom: 1px solid #d9dfd8; }
+.news-form h2, .news-form fieldset, .news-form details { flex-basis: 100%; min-width: 0; }
+.news-form h2 { margin: 0; }
+.news-form > label:has(input[type="checkbox"]) { display: inline-flex; align-items: center; gap: 6px; }
+.news-form fieldset { margin: 0; border: 1px solid #d9dfd8; border-radius: 5px; padding: 12px; }
+.news-form legend { color: #596562; font-size: 13px; padding: 0 5px; }
+.news-form fieldset label { display: inline-flex; align-items: center; gap: 5px; margin: 4px 14px 4px 0; font-size: 14px; }
+.management-panel pre { max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; padding: 14px; border: 1px solid #d9dfd8; border-radius: 5px; background: #eef2ed; font-size: 13px; line-height: 1.5; }
+.management-panel details { margin: 12px 0; }
+.management-panel summary { color: #315f59; cursor: pointer; }
+.management-panel article { padding: 20px 0; border-bottom: 1px solid #d9dfd8; overflow-wrap: anywhere; }
+.table-scroll { max-width: 100%; overflow-x: auto; }
+.management-panel table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13px; }
+.management-panel th, .management-panel td { padding: 10px; text-align: left; border-bottom: 1px solid #d9dfd8; vertical-align: top; }
+.management-panel th { background: #eef2ed; color: #475451; }
+@media (max-width: 700px) { .management-shell .topbar { align-items: flex-start; gap: 18px; flex-direction: column; }.management-shell .topnav { gap: 10px 16px; }.management-form { align-items: stretch; }.management-form > label { flex-basis: 100%; }.management-form > select { flex-basis: 100%; }.management-panel td { overflow-wrap: anywhere; } }
 @media (max-width: 900px) { .app-shell { padding: 16px; }.content-layout { grid-template-columns: 1fr; }.policy-panel { order: -1; }.category-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }.category-option { border-right: 1px solid #d9dfd8; padding: 0 6px; }.day-cell { min-height: 104px; }.calendar-entry { font-size: 11px; } }
 @media (max-width: 560px) { .app-shell { padding: 12px; }.brand { font-size: 18px; }.weekday-row span { padding: 7px 3px; font-size: 11px; }.day-cell { min-height: 82px; padding: 4px 3px; }.calendar-entry { padding: 2px; }.calendar-entry span { display: none; }.category-list { grid-template-columns: 1fr; }.topbar { align-items: flex-start; }.review-entry h2 { font-size: 16px; }.setting-row { flex-wrap: wrap; }.field-label { width: 100%; }.setting-row input[type="text"], .setting-row input:not([type]) { width: 100%; }.target-summary { align-items: flex-start; flex-wrap: wrap; gap: 9px; }.target-id { flex-basis: 100%; }.digest-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }.classification-fields { grid-column: 1 / -1; min-width: 0; }.digest-field select, .digest-field input[type="time"] { min-width: 0; width: 100%; } }
 """

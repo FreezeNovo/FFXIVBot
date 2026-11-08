@@ -1,6 +1,6 @@
 # Windows 解压部署
 
-适用：FFXIVBot 0.3.0，64 位 Windows、Windows PowerShell 5.1 或更高版本。此 ZIP 是需要联网初始化的源码部署包，不含 Python 和第三方依赖；不含任何真实连接凭据、群配置、数据库或日志。完整流程见 [Windows 部署指南](WINDOWS-DEPLOYMENT.md)。
+适用：FFXIVBot 0.3.1，64 位 Windows、Windows PowerShell 5.1 或更高版本。此 ZIP 是需要联网初始化的源码部署包，不含 Python 和第三方依赖；不含任何真实连接凭据、群配置、数据库或日志。完整流程见 [Windows 部署指南](WINDOWS-DEPLOYMENT.md)。
 
 ## 第一次使用
 
