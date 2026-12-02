@@ -1,10 +1,12 @@
 # FFXIVBot 实施清单
 
-当前运行状态（2026-11-09）：已按用户授权将`0.3.1`覆盖部署到`win-ltsc`的`D:\FFXIVBot`，运行库schema23。Windows165项离线测试全通过；私密冷备、副本预演、35张原有表/字段保留、连接配置不变与启动核验通过。8个本机页面HTTP200、仅回环监听、NapCat online/good；394486已显示结束待定，392112为manual_only。当前部署证据见 [覆盖部署记录](.scratch/windows-deployment/deploy-0.3.1-2026-11-09.md)。历史P3、schema16/22和先前部署记录保留供追溯；长期运行、开机自启及本次部署群收件仍未验收。产品目标见[GOAL.md](GOAL.md)，架构见[ARCHITECTURE.md](ARCHITECTURE.md)。
+当前运行状态（2026-12-02）：`win-ltsc:D:\FFXIVBot` 已运行 0.3.2（`efde875`），schema 23。已验证单实例回环监听、OneBot 建连和公告 396041 维护预览。
+
+上一版部署（2026-11-09）：已按用户授权将`0.3.1`覆盖部署到`win-ltsc`的`D:\FFXIVBot`，运行库schema23。Windows165项离线测试全通过；私密冷备、副本预演、35张原有表/字段保留、连接配置不变与启动核验通过。8个本机页面HTTP200、仅回环监听、NapCat online/good；394486已显示结束待定，392112为manual_only。当前部署证据见 [覆盖部署记录](.scratch/windows-deployment/deploy-0.3.1-2026-11-09.md)。历史P3、schema16/22和先前部署记录保留供追溯；长期运行、开机自启及本次部署群收件仍未验收。产品目标见[GOAL.md](GOAL.md)，架构见[ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ## 活动摘要与月历调整（2026-11-28）
 
-[任务规格](.scratch/calendar-filters/spec.md)已在工作区实现，正式环境待部署。
+[任务规格](.scratch/calendar-filters/spec.md)已随 0.3.2 部署到 Windows LTSC。
 
 - [x] [移除群摘要类型筛选](.scratch/calendar-filters/issues/01-digest.md)
 - [x] [统一国服与 NA 的月历分类](.scratch/calendar-filters/issues/02-classification.md)
@@ -13,10 +15,11 @@
 
 Linux 锁文件和依赖检查通过，162 项测试通过，1 项 Windows 专属测试跳过。Windows LTSC 临时目录中的代码副本通过锁文件、依赖和全部 163 项测试。合成 schema 23 副本重复初始化通过，确认已经完成的当天摘要保持去重，部分已发送的批次沿用原剩余页。浏览器覆盖 1360px 和 390px，真实群投递留待正式环境验收。操作和旧数据处理见 [WebUI](WEBUI.md#当前功能) 与 [运行说明](UV-USAGE.md#活动摘要与月历兼容)。
 
-2026-12-02 修复国服联动开放期和 NA 同一章节后续场次的分类。[回归测试](tests/test_event_classification.py)覆盖两种国服标签、NA 同节多场及换节。Linux 离线基线 164 项通过，1 项 Windows 专属测试跳过；本次修复待 Windows 验收。
+2026-12-02 修复国服联动开放期和 NA 同一章节后续场次的分类。[回归测试](tests/test_event_classification.py)覆盖两种国服标签、NA 同节多场及换节。Linux 离线基线 164 项通过，1 项 Windows 专属测试跳过；随后在 0.3.2 发布验收中通过 Windows 离线测试。
 
 ## 当前发行基线
 
+- 2026-12-02 LTSC 完成 0.3.2 覆盖部署。发布包 113 项文件哈希通过，Linux 165 项通过、1 项 Windows 专属测试跳过，Windows 全部 166 项通过。旧实例停止后冷备至 `D:\FFXIVBot-backups\20261202-efde875`，独立副本通过 schema 23 完整性检查。实机维护预览显示 12 月 1 日 13:00 至 12 月 3 日 13:00 北京时间；健康检查和四个管理页面 HTTP 200，OneBot 已连接。本次未试发真实群消息。
 - 2026-12-02 发布 0.3.2。维护查询与提醒共用北京时间显示，回归覆盖数据库 UTC 候选的即将维护和正在维护两种状态。
 
 - 2026-11-28 Windows 启动器移除 `START` 确认。回归测试覆盖无标准输入时直接启动、持有运行锁、配置无效及迁移预演失败时停止。`bash scripts/check-linux.sh` 的锁文件和依赖检查通过，165 项测试中 164 项通过，1 项 Windows 专属测试跳过。本次变更尚未部署到 Windows 服务器。
