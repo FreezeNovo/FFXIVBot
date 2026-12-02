@@ -1,4 +1,4 @@
-"""本地 WebUI：候选活动月视图、分类日历策略与待审核分页。"""
+"""本地 WebUI：候选活动月视图、群策略与待审核分页。"""
 
 from __future__ import annotations
 
@@ -7,17 +7,18 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from html import escape
 from pathlib import Path
-from urllib.parse import quote
+from typing import Annotated
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from ff14_core.config import AppConfig
+from ff14_core.event_classification import CALENDAR_CATEGORIES
 from ff14_core.source_models import (
     ActivityDigestPolicy,
-    CalendarCategoryOption,
     CalendarEntry,
     MaintenancePolicy,
     ManualQueryPolicy,
@@ -27,10 +28,6 @@ from ff14_core.storage import ManagedTarget, StateStore
 
 
 WORKSPACE_ROOT = Path(__file__).resolve().parents[1]
-
-
-class CalendarCategoryPolicyUpdate(BaseModel):
-    included: bool
 
 
 class OwnerUpdate(BaseModel):
@@ -54,7 +51,6 @@ class ActivityPolicyUpdate(BaseModel):
     enabled: bool
     region: str = "cn"
     regions: list[str] | None = None
-    classification_codes: list[str] = Field(default_factory=list)
     digest_hour: int = 20
     digest_minute: int = 0
     upcoming_window_minutes: int = 7 * 24 * 60
@@ -70,13 +66,7 @@ class MaintenancePolicyUpdate(BaseModel):
     notify_updates: bool = True
 
 
-CLASSIFICATION_OPTIONS = (
-    ("seasonal_event", "季节活动"),
-    ("collaboration_event", "联动活动"),
-    ("operational_campaign", "运营活动"),
-    ("live_broadcast", "直播活动"),
-    ("other_operational", "其他运营活动"),
-)
+CALENDAR_REGIONS = {"all": "全部区域", "cn": "国服", "global-na": "NA"}
 
 UPCOMING_DIGEST_WINDOW_OPTIONS = (
     (0, "不显示"),
@@ -130,17 +120,29 @@ def create_app(store: StateStore | None = None) -> FastAPI:
     app = FastAPI(title="FF14 Bot 管理台", docs_url=None, redoc_url=None)
 
     @app.get("/", response_class=HTMLResponse)
-    def calendar_page(month: str | None = None) -> HTMLResponse:
+    def calendar_page(
+        month: str | None = None,
+        region: str = "all",
+        category: Annotated[list[str] | None, Query()] = None,
+    ) -> HTMLResponse:
         calendar_month = _parse_month(month)
-        entries = store.get_calendar_entries(
-            _day_start(calendar_month.first_day),
-            _day_start(calendar_month.next_month),
+        if region not in CALENDAR_REGIONS:
+            raise HTTPException(status_code=422, detail="不支持的月历区域")
+        if category is not None and any(code and code not in CALENDAR_CATEGORIES for code in category):
+            raise HTTPException(status_code=422, detail="不支持的月历分类")
+        selected = tuple(code for code in CALENDAR_CATEGORIES if category is None or code in category)
+        entries = tuple(
+            entry for entry in store.get_calendar_entries(
+                _day_start(calendar_month.first_day),
+                _day_start(calendar_month.next_month),
+                region=None if region == "all" else region,
+            )
+            if entry.classification in selected
         )
-        options = store.get_calendar_category_options()
         return HTMLResponse(
             _page_shell(
                 title="活动日历",
-                body=_render_calendar(calendar_month, entries, options),
+                body=_render_calendar(calendar_month, entries, region, selected),
             )
         )
 
@@ -205,21 +207,6 @@ def create_app(store: StateStore | None = None) -> FastAPI:
         store.set_manual_query_policy(target.target_id, policy)
         return {"activity_enabled": policy.activity_enabled, "maintenance_enabled": policy.maintenance_enabled}
 
-    @app.get("/api/calendar-categories")
-    def calendar_categories() -> list[dict[str, object]]:
-        return [_option_json(option) for option in store.get_calendar_category_options()]
-
-    @app.put("/api/calendar-categories/{classification_label}")
-    def update_calendar_category(
-        classification_label: str,
-        update: CalendarCategoryPolicyUpdate,
-    ) -> dict[str, object]:
-        try:
-            store.set_calendar_category_included(classification_label, update.included)
-        except ValueError as error:
-            raise HTTPException(status_code=404, detail=str(error)) from error
-        return {"classification_label": classification_label, "included": update.included}
-
     @app.get("/api/access-settings")
     def access_settings() -> dict[str, object]:
         return {
@@ -275,25 +262,15 @@ def create_app(store: StateStore | None = None) -> FastAPI:
         )
         if target is None:
             raise HTTPException(status_code=404, detail="未找到该服务群")
-        if any(
-            code not in {item[0] for item in CLASSIFICATION_OPTIONS}
-            for code in update.classification_codes
-        ):
-            raise HTTPException(status_code=422, detail="存在不支持的活动分类")
         old = store.get_activity_digest_policy(target.target_id)
         if update.upcoming_window_minutes not in UPCOMING_DIGEST_WINDOW_VALUES and update.upcoming_window_minutes != old.upcoming_window_minutes:
             raise HTTPException(status_code=422, detail="开始前窗口必须为 0、7 天、14 天或 30 天")
         if update.ending_window_minutes < 0:
             raise HTTPException(status_code=422, detail="活动时间窗口不能为负数")
-        old = store.get_activity_digest_policy(target.target_id)
-        classification_codes = tuple(dict.fromkeys(update.classification_codes))
-        if set(classification_codes) == {code for code, _ in CLASSIFICATION_OPTIONS}:
-            classification_codes = ()
         policy = ActivityDigestPolicy(
             enabled=update.enabled,
             region=update.regions[0] if update.regions else update.region,
             regions=tuple(update.regions) if update.regions is not None else None,
-            classification_codes=classification_codes,
             timezone=old.timezone,
             digest_hour=update.digest_hour,
             digest_minute=update.digest_minute,
@@ -374,12 +351,15 @@ def _day_start(value: date) -> str:
 def _render_calendar(
     calendar_month: CalendarMonth,
     entries: tuple[CalendarEntry, ...],
-    options: tuple[CalendarCategoryOption, ...],
+    region: str,
+    categories: tuple[str, ...],
 ) -> str:
+    show_region = region == "all"
     entries_by_day: dict[date, list[CalendarEntry]] = {}
     for entry in entries:
         event_start = datetime.fromisoformat(entry.start_at).astimezone(ZoneInfo("Asia/Shanghai")).date()
-        event_end = (datetime.fromisoformat(entry.end_at).astimezone(ZoneInfo("Asia/Shanghai")).date()
+        event_end = ((datetime.fromisoformat(entry.end_at).astimezone(ZoneInfo("Asia/Shanghai"))
+                      - timedelta(microseconds=1)).date()
                      if entry.end_at else calendar_month.next_month - timedelta(days=1))
         visible_start = max(event_start, calendar_month.first_day)
         visible_end = min(event_end, calendar_month.next_month - timedelta(days=1))
@@ -396,7 +376,7 @@ def _render_calendar(
     today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
     while current_day <= last_visible_day:
         day_events = entries_by_day.get(current_day, [])
-        event_html = "".join(_render_calendar_entry(entry, current_day) for entry in day_events)
+        event_html = "".join(_render_calendar_entry(entry, current_day, show_region) for entry in day_events)
         classes = "day-cell"
         if current_day.month != calendar_month.first_day.month:
             classes += " outside-month"
@@ -407,11 +387,11 @@ def _render_calendar(
         )
         current_day += timedelta(days=1)
 
-    previous = calendar_month.previous_month.strftime("%Y-%m")
-    following = calendar_month.next_month.strftime("%Y-%m")
+    previous = _calendar_href(calendar_month.previous_month, region, categories)
+    following = _calendar_href(calendar_month.next_month, region, categories)
     pending_ends = ''.join(
         f'<li><a href="{escape(entry.url, quote=True)}" target="_blank" rel="noreferrer">'
-        f'{escape(entry.title)}</a>：{escape(entry.end_condition)}</li>'
+        f'{_calendar_entry_label(entry, show_region)}{escape(entry.title)}</a>：{escape(entry.end_condition)}</li>'
         for entry in entries if entry.end_at is None
     )
     pending_notice = (f'<aside class="calendar-notice"><strong>结束时间待定</strong><ul>{pending_ends}</ul></aside>'
@@ -423,57 +403,74 @@ def _render_calendar(
           <nav class="topnav"><a href="/settings">运行设置</a><a href="/articles">文章版本</a><a href="/news">公告</a><a href="/deliveries">投递记录</a><a href="/access">群授权</a></nav>
         </header>
         <div class="content-layout">
+          {_render_calendar_filters(calendar_month.first_day, region, categories)}
           <section class="calendar-panel">
             <header class="calendar-toolbar">
               <h1>{calendar_month.label}</h1>
               <div class="month-actions">
-                <a class="icon-button" href="/?month={previous}" aria-label="上个月">&larr;</a>
-                <a class="icon-button" href="/?month={following}" aria-label="下个月">&rarr;</a>
+                <a class="icon-button" href="{previous}" aria-label="上个月">&larr;</a>
+                <a class="icon-button" href="{following}" aria-label="下个月">&rarr;</a>
               </div>
             </header>
             {pending_notice}
+            {'<p class="empty-state">本月没有符合筛选条件的条目</p>' if not entries else ''}
             <div class="weekday-row"><span>周一</span><span>周二</span><span>周三</span><span>周四</span><span>周五</span><span>周六</span><span>周日</span></div>
             <div class="month-grid">{''.join(days)}</div>
           </section>
-          <aside class="policy-panel">
-            <h2>月历显示分类</h2><p>仅影响本页显示；群摘要使用各群的推送分类。</p>
-            <div class="category-list">{''.join(_render_category_option(option) for option in options) or '<p class="empty-state">暂无活动候选</p>'}</div>
-          </aside>
         </div>
       </main>
-      <script>{_POLICY_SCRIPT}</script>
     """
 
 
-def _render_calendar_entry(entry: CalendarEntry, current_day: date) -> str:
+def _calendar_href(month: date, region: str, categories: tuple[str, ...]) -> str:
+    parameters = [("month", month.isoformat()[:7])]
+    if region != "all":
+        parameters.append(("region", region))
+    if categories != tuple(CALENDAR_CATEGORIES):
+        parameters.extend(("category", code) for code in categories or ("",))
+    return "/?" + escape(urlencode(parameters), quote=True)
+
+
+def _render_calendar_filters(month: date, region: str, categories: tuple[str, ...]) -> str:
+    regions = "".join(
+        f'<option value="{code}"{" selected" if code == region else ""}>{label}</option>'
+        for code, label in CALENDAR_REGIONS.items()
+    )
+    options = "".join(
+        f'<label class="category-option"><input type="checkbox" name="category" value="{code}"'
+        f'{" checked" if code in categories else ""}>'
+        f'<span class="category-swatch category-{code}" aria-hidden="true"></span>{label}</label>'
+        for code, label in CALENDAR_CATEGORIES.items()
+    )
+    reset = _calendar_href(month, "all", tuple(CALENDAR_CATEGORIES))
+    return f"""
+      <form method="get" action="/" class="calendar-filters">
+        <input type="hidden" name="month" value="{month.isoformat()[:7]}">
+        <input type="hidden" name="category" value="">
+        <label class="region-filter">区域<select name="region">{regions}</select></label>
+        <fieldset><legend>显示分类</legend><div class="category-list">{options}</div></fieldset>
+        <div class="filter-actions"><button type="submit">应用筛选</button><a href="{reset}">重置</a></div>
+      </form>
+    """
+
+
+def _calendar_entry_label(entry: CalendarEntry, show_region: bool) -> str:
+    labels = [CALENDAR_REGIONS.get(entry.region, entry.region)] if show_region else []
+    if entry.classification == "maintenance":
+        labels.append("维护")
+    return f'<span class="entry-label">{escape(" · ".join(labels))}</span> ' if labels else ""
+
+
+def _render_calendar_entry(entry: CalendarEntry, current_day: date, show_region: bool) -> str:
     start = datetime.fromisoformat(entry.start_at).astimezone(ZoneInfo("Asia/Shanghai"))
-    start_day = start.date()
-    start_time = start.strftime("%H:%M")
+    time_label = f'<span class="entry-time">{start:%H:%M}</span> ' if current_day == start.date() and entry.precision != "day" else ""
     return (
-        f'<a class="calendar-entry category-{_color_key(entry.classification_label)}" '
+        f'<a class="calendar-entry category-{entry.classification}" '
         f'href="{escape(entry.url, quote=True)}" target="_blank" rel="noreferrer" '
         f'title="{escape(entry.evidence_text, quote=True)}">'
-        f'<span>{start_time if current_day == start_day else ""}</span>'
+        f'{_calendar_entry_label(entry, show_region)}{time_label}'
         f'{escape(entry.title)}{" · 结束待定" if entry.end_at is None else ""}</a>'
     )
-
-
-def _render_category_option(option: CalendarCategoryOption) -> str:
-    option_id = _category_dom_id(option.classification_label)
-    checked = " checked" if option.included else ""
-    return (
-        '<label class="category-option" for="' + option_id + '">'
-        f'<input id="{option_id}" type="checkbox" data-category-label="{escape(option.classification_label, quote=True)}"{checked}>'
-        f'<span class="category-swatch category-{_color_key(option.classification_label)}"></span>'
-        f'<span class="category-name">{escape(option.classification_label)}</span>'
-        f'<span class="category-count">{option.candidate_count}</span>'
-        '</label>'
-    )
-
-
-def _category_dom_id(classification_label: str) -> str:
-    """为分类控件生成稳定且不依赖颜色的唯一 DOM id。"""
-    return f"category-{quote(classification_label, safe='')}"
 
 
 def _render_review(review: ReviewPage) -> str:
@@ -505,7 +502,7 @@ def _render_review(review: ReviewPage) -> str:
 def _render_review_entry(entry: CalendarEntry) -> str:
     return f"""
       <article class="review-entry">
-        <div class="review-meta"><span class="tag category-{_color_key(entry.classification_label)}">{escape(entry.classification_label)}</span><span>{escape(entry.routing_label)}</span></div>
+        <div class="review-meta"><span class="tag">{escape(entry.classification_label)}</span><span>{escape(entry.routing_label)}</span></div>
         <h2><a href="{escape(entry.url, quote=True)}" target="_blank" rel="noreferrer">{escape(entry.title)}</a></h2>
         <time>{_format_range(entry.start_at, entry.end_at)}</time>
         <p>{escape(entry.evidence_text)}</p>
@@ -578,11 +575,6 @@ def _render_target_row(
     maintenance_updates_checked = " checked" if maintenance_policy.notify_updates else ""
     digest_time = f"{policy.digest_hour:02d}:{policy.digest_minute:02d}"
     region_options = "".join(f'<label><input type="checkbox" data-digest-region value="{r}"{" checked" if r in policy.selected_regions else ""}>{label}</label>' for r,label in (("cn","国服"),("global-na","国际服 NA")))
-    classification_options = "".join(
-        f'<label class="classification-toggle"><input type="checkbox" data-digest-classification value="{code}"'
-        f'{" checked" if not policy.classification_codes or code in policy.classification_codes else ""}> {label}</label>'
-        for code, label in CLASSIFICATION_OPTIONS
-    )
     upcoming_options = _render_digest_window_options(
         policy.upcoming_window_minutes, UPCOMING_DIGEST_WINDOW_OPTIONS
     )
@@ -607,7 +599,6 @@ def _render_target_row(
         <div class="digest-settings">
           <label class="digest-field">活动区域（可多选）{region_options}</label>
           <label class="digest-field">发送时间<input type="time" data-digest-time value="{digest_time}"></label>
-          <fieldset class="digest-field classification-fields"><legend>推送分类</legend><div class="classification-list">{classification_options}</div><small class="field-hint">全部勾选或全部取消都表示全部分类</small></fieldset>
           <label class="digest-field">开始前<select data-digest-upcoming>{upcoming_options}</select></label>
           <label class="digest-field">结束前<select data-digest-ending>{ending_options}</select></label>
         </div>
@@ -640,19 +631,6 @@ def _format_range(start_at: str, end_at: str | None) -> str:
     return f"{start:%Y-%m-%d %H:%M} 至 {end:%Y-%m-%d %H:%M}"
 
 
-def _color_key(value: str) -> str:
-    palette = ("coral", "teal", "gold", "rose", "green", "blue")
-    return palette[sum(ord(character) for character in value) % len(palette)]
-
-
-def _option_json(option: CalendarCategoryOption) -> dict[str, object]:
-    return {
-        "classification_label": option.classification_label,
-        "candidate_count": option.candidate_count,
-        "included": option.included,
-    }
-
-
 def _target_json(
     managed_target: ManagedTarget,
     policy: ActivityDigestPolicy,
@@ -679,7 +657,6 @@ def _policy_json(policy: ActivityDigestPolicy) -> dict[str, object]:
         "digest_hour": policy.digest_hour,
         "digest_minute": policy.digest_minute,
         "timezone": policy.timezone,
-        "classification_codes": list(policy.classification_codes),
         "upcoming_window_minutes": policy.upcoming_window_minutes,
         "ending_window_minutes": policy.ending_window_minutes,
     }
@@ -729,27 +706,6 @@ def _management_page_shell(title: str, body: str) -> str:
       <nav class="topnav" aria-label="管理导航">{navigation}</nav></header>
       <section class="management-panel"><header class="access-header"><h1>{escape(title)}</h1></header>
       {body}</section></main>''')
-
-
-_POLICY_SCRIPT = """
-document.querySelectorAll('[data-category-label]').forEach((input) => {
-  input.addEventListener('change', async () => {
-    input.disabled = true;
-    try {
-      const response = await fetch('/api/calendar-categories/' + encodeURIComponent(input.dataset.categoryLabel), {
-        method: 'PUT',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({included: input.checked}),
-      });
-      if (!response.ok) throw new Error('update failed');
-      window.location.reload();
-    } catch (error) {
-      input.checked = !input.checked;
-      input.disabled = false;
-    }
-  });
-});
-"""
 
 
 _ACCESS_SCRIPT = """
@@ -816,13 +772,12 @@ document.querySelectorAll('[data-target-enabled]').forEach((input) => {
   });
 });
 
-document.querySelectorAll('[data-digest-enabled], [data-digest-region], [data-digest-time], [data-digest-classification], [data-digest-upcoming], [data-digest-ending]').forEach((input) => {
+document.querySelectorAll('[data-digest-enabled], [data-digest-region], [data-digest-time], [data-digest-upcoming], [data-digest-ending]').forEach((input) => {
   input.addEventListener('change', async () => {
     const row = input.closest('[data-group-id]');
     const enabled = row.querySelector('[data-digest-enabled]').checked;
     const [hour, minute] = row.querySelector('[data-digest-time]').value.split(':').map(Number);
     const regions = [...row.querySelectorAll('[data-digest-region]:checked')].map(x=>x.value);
-    const classification_codes = Array.from(row.querySelectorAll('[data-digest-classification]:checked')).map((checkbox) => checkbox.value);
     const upcoming_window_minutes = Number(row.querySelector('[data-digest-upcoming]').value);
     const ending_window_minutes = Number(row.querySelector('[data-digest-ending]').value);
     input.disabled = true;
@@ -830,7 +785,7 @@ document.querySelectorAll('[data-digest-enabled], [data-digest-region], [data-di
       const response = await fetch('/api/access-settings/groups/' + encodeURIComponent(row.dataset.groupId) + '/activity-policy', {
         method: 'PUT',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({enabled, regions, classification_codes, digest_hour: hour, digest_minute: minute, upcoming_window_minutes, ending_window_minutes}),
+        body: JSON.stringify({enabled, regions, digest_hour: hour, digest_minute: minute, upcoming_window_minutes, ending_window_minutes}),
       });
       if (!response.ok) throw new Error(await response.text());
       showMessage(enabled ? '活动摘要策略已启用' : '活动摘要策略已停用');
@@ -919,7 +874,8 @@ a { color: inherit; text-decoration: none; }
 .brand { color: #173d39; font-size: 20px; font-weight: 700; }
 .topnav { display: flex; gap: 16px; font-size: 14px; color: #475451; }
 .topnav span { display: inline-grid; min-width: 20px; height: 20px; place-items: center; margin-left: 4px; border-radius: 50%; background: #df6d54; color: #fff; font-size: 12px; }
-.content-layout { display: grid; grid-template-columns: minmax(0, 1fr) 276px; gap: 24px; padding-top: 22px; }
+.content-layout { display: grid; grid-template-columns: minmax(0, 1fr) 230px; grid-template-areas: "month filters"; gap: 24px; padding-top: 22px; }
+.calendar-panel { grid-area: month; min-width: 0; }
 .calendar-toolbar, .review-toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
 h1, h2, p { margin-top: 0; }
 h1 { margin-bottom: 0; font-size: 22px; color: #202b2a; }
@@ -935,22 +891,31 @@ h2 { font-size: 15px; color: #2e3a38; }
 .day-cell.today .day-number { background: #173d39; color: #fff; }
 .day-number { display: grid; width: 25px; height: 25px; place-items: center; margin: 0 0 5px auto; border-radius: 50%; color: #41504d; font-size: 12px; }
 .calendar-entry { display: block; overflow: hidden; margin: 3px 0; border-left: 3px solid; border-radius: 3px; background: #f4f5f2; padding: 3px 4px; color: #263432; font-size: 12px; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; }
-.calendar-entry span { margin-right: 3px; font-variant-numeric: tabular-nums; }
+.entry-label { font-weight: 700; }
+.entry-time { font-variant-numeric: tabular-nums; }
 .calendar-notice { margin-bottom: 14px; padding: 10px 12px; border-left: 3px solid #c58d24; background: #f3f1e7; color: #59604d; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .calendar-notice ul { margin: 4px 0 0; padding-left: 20px; }
-.category-coral { border-color: #d96d55; }.category-teal { border-color: #218d86; }.category-gold { border-color: #c58d24; }.category-rose { border-color: #b25572; }.category-green { border-color: #5c9a62; }.category-blue { border-color: #4b7fc3; }
-.policy-panel { align-self: start; border-top: 3px solid #173d39; padding-top: 12px; }
-.policy-panel h2 { margin-bottom: 10px; }
+.category-seasonal_event { border-color: #177052; background: #e8f4eb; }
+.category-live_broadcast { border-color: #395da5; background: #eaf0fc; }
+.category-other_activity { border-color: #8c6219; background: #f8f1dd; }
+.category-maintenance { border-color: #ba2334; background: #fce5e7; color: #8d1625; }
+.calendar-filters { grid-area: filters; align-self: start; border-top: 3px solid #173d39; padding-top: 12px; color: #35423f; font-size: 14px; }
+.calendar-filters fieldset { margin: 16px 0; border: 0; padding: 0; }
+.calendar-filters legend { margin-bottom: 6px; padding: 0; font-weight: 650; }
+.region-filter { display: grid; gap: 6px; font-weight: 650; }
+.region-filter select, .filter-actions button { min-height: 36px; padding: 0 9px; border: 1px solid #cbd5cf; border-radius: 5px; background: #fff; color: #263432; font: inherit; }
 .category-list { border-top: 1px solid #d9dfd8; }
-.category-option { display: grid; grid-template-columns: 18px 10px minmax(0, 1fr) auto; gap: 8px; align-items: center; min-height: 44px; border-bottom: 1px solid #d9dfd8; color: #35423f; font-size: 14px; cursor: pointer; }
+.category-option { display: grid; grid-template-columns: 18px 10px 1fr; gap: 8px; align-items: center; min-height: 40px; border-bottom: 1px solid #d9dfd8; cursor: pointer; }
 .category-option input { width: 16px; height: 16px; accent-color: #1d776f; }
-.category-swatch { width: 9px; height: 9px; border-radius: 50%; }
-.category-count { color: #71807b; font-size: 12px; }
+.category-swatch { width: 10px; height: 10px; border-width: 2px; border-style: solid; border-radius: 50%; }
+.filter-actions { display: flex; align-items: center; gap: 14px; }
+.filter-actions button { background: #315f59; border-color: #315f59; color: #fff; cursor: pointer; }
+.filter-actions a { color: #315f59; text-decoration: underline; }
 .empty-state { color: #71807b; font-size: 14px; }
 .review-shell { max-width: 1000px; }.review-panel { padding-top: 26px; }.review-toolbar { border-bottom: 1px solid #d9dfd8; padding-bottom: 13px; }.review-toolbar span { color: #687570; font-size: 14px; }
 .review-list { display: grid; gap: 0; }.review-entry { border-bottom: 1px solid #d9dfd8; padding: 18px 0; }.review-meta { display: flex; gap: 9px; color: #6c7774; font-size: 12px; }.tag { border-left: 3px solid; background: #f0f3ef; padding: 2px 6px; border-radius: 3px; color: #3b4745; }.review-entry h2 { margin: 9px 0 6px; font-size: 17px; }.review-entry time { color: #356e67; font-size: 13px; font-variant-numeric: tabular-nums; }.review-entry p { margin: 9px 0 0; color: #596562; font-size: 13px; line-height: 1.5; }
 .pagination { display: flex; align-items: center; justify-content: space-between; padding-top: 20px; color: #315f59; font-size: 14px; }.pagination a[aria-disabled="true"] { color: #9aa49f; pointer-events: none; }
-.access-shell { max-width: 1100px; }.access-panel { padding-top: 26px; }.access-header { border-bottom: 1px solid #d9dfd8; padding-bottom: 13px; }.setting-section { padding: 20px 0; border-bottom: 1px solid #d9dfd8; }.setting-section h2 { margin-bottom: 12px; }.setting-row { display: flex; align-items: center; gap: 10px; }.field-label { min-width: 64px; color: #596562; font-size: 14px; }.setting-row input[type="text"], .setting-row input:not([type]) { width: min(280px, 100%); height: 36px; border: 1px solid #cbd5cf; border-radius: 5px; background: #fff; padding: 0 9px; color: #202b2a; font: inherit; }.setting-row button, .remove-target { min-height: 34px; border: 1px solid #315f59; border-radius: 5px; background: #315f59; padding: 0 12px; color: #fff; font: inherit; cursor: pointer; }.setting-row button:disabled, .remove-target:disabled { cursor: wait; opacity: .6; }.inline-toggle { display: inline-flex; align-items: center; gap: 5px; color: #475451; font-size: 14px; white-space: nowrap; }.inline-toggle input, .classification-toggle input { width: 16px; height: 16px; accent-color: #1d776f; }.target-list { border-top: 1px solid #d9dfd8; }.target-row { border-bottom: 1px solid #d9dfd8; padding: 13px 0; }.target-summary { display: flex; min-height: 34px; align-items: center; gap: 14px; }.target-id { flex: 1; color: #263432; font-variant-numeric: tabular-nums; }.digest-settings { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 11px 0 0; padding: 11px 0 0; border-top: 1px solid #edf0eb; }.digest-field { display: grid; gap: 5px; color: #596562; font-size: 12px; }.digest-field select, .digest-field input[type="time"] { min-width: 108px; min-height: 32px; border: 1px solid #cbd5cf; border-radius: 5px; background: #fff; padding: 0 6px; color: #35423f; font: inherit; }.classification-fields { min-width: 235px; margin: 0; border: 0; padding: 0; }.classification-fields legend { padding: 0; color: #596562; font-size: 12px; }.classification-list { display: flex; flex-wrap: wrap; gap: 6px 10px; padding-top: 5px; }.classification-toggle { display: inline-flex; align-items: center; gap: 4px; color: #475451; font-size: 13px; white-space: nowrap; }.remove-target { border-color: #b25572; background: #fff; color: #9a3452; }.access-message { min-height: 20px; margin-top: 15px; color: #356e67; font-size: 14px; }.access-message.error { color: #a34242; }
+.access-shell { max-width: 1100px; }.access-panel { padding-top: 26px; }.access-header { border-bottom: 1px solid #d9dfd8; padding-bottom: 13px; }.setting-section { padding: 20px 0; border-bottom: 1px solid #d9dfd8; }.setting-section h2 { margin-bottom: 12px; }.setting-row { display: flex; align-items: center; gap: 10px; }.field-label { min-width: 64px; color: #596562; font-size: 14px; }.setting-row input[type="text"], .setting-row input:not([type]) { width: min(280px, 100%); height: 36px; border: 1px solid #cbd5cf; border-radius: 5px; background: #fff; padding: 0 9px; color: #202b2a; font: inherit; }.setting-row button, .remove-target { min-height: 34px; border: 1px solid #315f59; border-radius: 5px; background: #315f59; padding: 0 12px; color: #fff; font: inherit; cursor: pointer; }.setting-row button:disabled, .remove-target:disabled { cursor: wait; opacity: .6; }.inline-toggle { display: inline-flex; align-items: center; gap: 5px; color: #475451; font-size: 14px; white-space: nowrap; }.inline-toggle input { width: 16px; height: 16px; accent-color: #1d776f; }.target-list { border-top: 1px solid #d9dfd8; }.target-row { border-bottom: 1px solid #d9dfd8; padding: 13px 0; }.target-summary { display: flex; min-height: 34px; align-items: center; gap: 14px; }.target-id { flex: 1; color: #263432; font-variant-numeric: tabular-nums; }.digest-settings { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 11px 0 0; padding: 11px 0 0; border-top: 1px solid #edf0eb; }.digest-field { display: grid; gap: 5px; color: #596562; font-size: 12px; }.digest-field select, .digest-field input[type="time"] { min-width: 108px; min-height: 32px; border: 1px solid #cbd5cf; border-radius: 5px; background: #fff; padding: 0 6px; color: #35423f; font: inherit; }.remove-target { border-color: #b25572; background: #fff; color: #9a3452; }.access-message { min-height: 20px; margin-top: 15px; color: #356e67; font-size: 14px; }.access-message.error { color: #a34242; }
 .topnav { flex-wrap: wrap; }
 .management-shell { max-width: 1200px; }
 .management-panel { padding-top: 26px; min-width: 0; }
@@ -981,8 +946,8 @@ h2 { font-size: 15px; color: #2e3a38; }
 .management-panel th, .management-panel td { padding: 10px; text-align: left; border-bottom: 1px solid #d9dfd8; vertical-align: top; }
 .management-panel th { background: #eef2ed; color: #475451; }
 @media (max-width: 700px) { .management-shell .topbar { align-items: flex-start; gap: 18px; flex-direction: column; }.management-shell .topnav { gap: 10px 16px; }.management-form { align-items: stretch; }.management-form > label { flex-basis: 100%; }.management-form > select { flex-basis: 100%; }.management-panel td { overflow-wrap: anywhere; } }
-@media (max-width: 900px) { .app-shell { padding: 16px; }.content-layout { grid-template-columns: 1fr; }.policy-panel { order: -1; }.category-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }.category-option { border-right: 1px solid #d9dfd8; padding: 0 6px; }.day-cell { min-height: 104px; }.calendar-entry { font-size: 11px; } }
-@media (max-width: 560px) { .app-shell { padding: 12px; }.brand { font-size: 18px; }.weekday-row span { padding: 7px 3px; font-size: 11px; }.day-cell { min-height: 82px; padding: 4px 3px; }.calendar-entry { padding: 2px; }.calendar-entry span { display: none; }.category-list { grid-template-columns: 1fr; }.topbar { align-items: flex-start; }.review-entry h2 { font-size: 16px; }.setting-row { flex-wrap: wrap; }.field-label { width: 100%; }.setting-row input[type="text"], .setting-row input:not([type]) { width: 100%; }.target-summary { align-items: flex-start; flex-wrap: wrap; gap: 9px; }.target-id { flex-basis: 100%; }.digest-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }.classification-fields { grid-column: 1 / -1; min-width: 0; }.digest-field select, .digest-field input[type="time"] { min-width: 0; width: 100%; } }
+@media (max-width: 900px) { .app-shell { padding: 16px; }.content-layout { grid-template-columns: 1fr; grid-template-areas: "filters" "month"; }.category-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }.category-option { border-right: 1px solid #d9dfd8; padding: 0 6px; }.day-cell { min-height: 104px; }.calendar-entry { font-size: 11px; } }
+@media (max-width: 560px) { .app-shell { padding: 12px; }.brand { font-size: 18px; }.weekday-row span { padding: 7px 3px; font-size: 11px; }.day-cell { min-height: 82px; padding: 4px 3px; }.calendar-entry { padding: 2px; white-space: normal; overflow-wrap: anywhere; }.calendar-entry .entry-time { display: none; }.topbar { align-items: flex-start; }.review-entry h2 { font-size: 16px; }.setting-row { flex-wrap: wrap; }.field-label { width: 100%; }.setting-row input[type="text"], .setting-row input:not([type]) { width: 100%; }.target-summary { align-items: flex-start; flex-wrap: wrap; gap: 9px; }.target-id { flex-basis: 100%; }.digest-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }.digest-field select, .digest-field input[type="time"] { min-width: 0; width: 100%; } }
 """
 
 

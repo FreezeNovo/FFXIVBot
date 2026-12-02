@@ -17,7 +17,7 @@ from unittest.mock import patch
 import nonebot
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, PrivateMessageEvent, Message
 from ff14_core.config import AppConfig
-from ff14_core.messaging import OutboundMessage, TargetRef
+from ff14_core.messaging import OutboundMessage, SendResult, TargetRef
 nonebot.init(driver='~fastapi+~websockets', onebot_v11_ws_urls=[], host='127.0.0.1')
 with patch.object(AppConfig, 'for_workspace', return_value=AppConfig(Path.cwd() / 'test.sqlite3')):
     import plugins.qq_nonebot as gateway
@@ -27,8 +27,10 @@ app.start()
 app.store.set_owner_user_id('12345')
 target = app.store.save_onebot_group('67890', enabled=True)
 class Replies:
-    def __init__(self): self.messages = []
-    async def reply(self, request, message): self.messages.append(message.text)
+    def __init__(self): self.messages = []; self.success = True
+    async def reply(self, request, message):
+        self.messages.append(message.text)
+        return SendResult(self.success, 'fixture' if self.success else None)
 replies = Replies()
 handler = gateway.NoneBotGateway(app, replies)
 base = dict(time=1, self_id=99999, post_type='message', sub_type='normal', message_id=1,
@@ -52,6 +54,13 @@ async def run():
     private = PrivateMessageEvent(**{**base, 'sub_type':'friend'}, message_type='private', sender={'user_id':54321})
     await handler.handle_group_command(None, private, Message('状态'))
     assert len(replies.messages) == count
+    with patch.object(app.digest_workflow, 'preview', return_value='首' * 900 + '\n下一页'):
+        owner_group = group.model_copy(update={'user_id':12345})
+        await handler.handle_group_command(None, owner_group, Message('活动'))
+        assert replies.messages[count:] == ['首' * 900, '下一页']
+        replies.success = False
+        await handler.handle_group_command(None, owner_group, Message('活动'))
+        assert replies.messages[count+2:] == ['首' * 900]
     registry = gateway.BotConnectionRegistry()
     port = gateway.NoneBotMessagingPort(registry)
     offline = await port.send_proactive(target, OutboundMessage('fixture'))

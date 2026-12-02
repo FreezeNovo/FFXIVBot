@@ -6,7 +6,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 
-from .calendar import ActivityDigestWorkflow, CalendarQueryService
+from .calendar import ActivityDigestRenderer, ActivityDigestWorkflow, CalendarQueryService
 from .news import AnnouncementWorkflow
 from .lodestone import LodestoneDetailService
 from .maintenance import MaintenanceQueryService, MaintenanceWorkflow
@@ -108,7 +108,12 @@ class CommandService:
         if action in {"活动", "activity", "日历", "calendar"}:
             if not self._is_owner(request) and not self._status_service.can_query(request.target, "activity"):
                 return self._message("FF14 Bot：本群尚未开启普通群员活动查询。")
-            return self._message(self._digest_workflow.preview(request.target))
+            first, *remaining = ActivityDigestRenderer.split(self._digest_workflow.preview(request.target))
+            return CommandResult(
+                handled=True,
+                message=OutboundMessage(first),
+                followups=tuple(OutboundMessage(page) for page in remaining),
+            )
 
         if action in {"维护", "maintenance"}:
             if not self._is_owner(request) and not self._status_service.can_query(request.target, "maintenance"):

@@ -36,7 +36,7 @@ class WebLayoutTests(unittest.TestCase):
     def test_utc_event_times_display_in_beijing_including_cross_day(self):
         entry = CalendarEntry('fixture', 'fixture', 'https://example.invalid', '测试', '日历候选',
             '2026-10-27T16:30:00+00:00', '2026-10-28T18:00:00+00:00', 'fixture')
-        self.assertIn('00:30', _render_calendar_entry(entry, date(2026, 10, 28)))
+        self.assertIn('00:30', _render_calendar_entry(entry, date(2026, 10, 28), show_region=True))
         self.assertEqual(_format_range(entry.start_at, entry.end_at), '2026-10-28 00:30 至 2026-10-29 02:00')
 
     def test_management_pages_use_the_shared_styled_layout(self):

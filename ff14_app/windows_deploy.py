@@ -1,4 +1,4 @@
-"""部署预检；确认前不加载网关、不迁移原库、不访问网络。"""
+"""部署预检通过后启动应用。预检只访问本地配置和数据库。"""
 from __future__ import annotations
 
 from contextlib import closing
@@ -84,13 +84,9 @@ def run(root: Path) -> None:
         connected = validate_configuration(root)
         prepare_database(root)
         print('启动后将访问官方来源并运行后台调度；已有库可能立即恢复有效期内的投递。')
-        print('QQ 连接已配置。请确认旧实例停止、目标群与各流策略已获准。' if connected
+        print('QQ 连接已配置，即将启动网关。' if connected
               else 'QQ 连接未启用：仅本机管理与来源轮询，仍会写入本地数据库。')
         print('管理页面：http://127.0.0.1:20036/ （修改端口时使用配置端口）')
-        if input('输入 START 确认启动，其他输入取消：').strip() != 'START':
-            print('已取消，未启动应用或迁移原库。')
-            return
-        # Delay importing the entry point until after explicit confirmation.
         from ff14_app.main import _run
         _run()
 

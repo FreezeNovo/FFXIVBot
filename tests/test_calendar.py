@@ -282,17 +282,6 @@ class CalendarWorkflowTests(unittest.TestCase):
             self.assertIn("数据源数据已超过允许新鲜度", rendered)
             self.assertIn("无法确认是否没有活动", rendered)
 
-    def test_group_digest_is_independent_of_global_calendar_filter(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            store = StateStore(Path(tmp) / 'state.sqlite3')
-            store.initialize()
-            target = store.save_onebot_group('fixture-group', enabled=True)
-            self._record_entries(store)
-            store.set_calendar_category_included('季节活动', False)
-            digest = CalendarQueryService(store).query(target, now=datetime(2026, 8, 16, 20, tzinfo=timezone.utc))
-            self.assertTrue(digest.ongoing or digest.ending)
-            self.assertEqual(store.get_calendar_entries('2026-08-01T00:00:00+00:00', '2026-09-01T00:00:00+00:00'), ())
-
     def test_activity_start_is_inclusive_when_future_window_is_off(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = StateStore(Path(tmp) / 'state.sqlite3')

@@ -126,7 +126,7 @@ class NewsWorkflowTests(unittest.TestCase):
     def test_incomplete_observation_is_recoverable_and_known_maintenance_is_separate(self):
         from ff14_core.source_models import ChinaNewsDetail
         from ff14_core.china_events import parse_event_candidates
-        from ff14_core.china_classification import classify_event_candidate
+        from ff14_core.event_classification import classify_event_candidate
         document=SourceDocument('china_news_api','pending','Fixture article','https://example.invalid/pending',NOW.isoformat(),None,'5310',None,None)
         html='<p>活动时间：2026年11月4日20:00至2026年11月5日20:00</p>'
         self.store.record_document_version(document,html,now=NOW.isoformat(),ready=False)

@@ -1,4 +1,4 @@
-"""Offline deployment checks: config, cancellation, locks and copy-only migration."""
+"""Offline deployment checks for configuration, startup, locks and migration previews."""
 from contextlib import closing
 import base64
 from hashlib import sha256
@@ -86,18 +86,20 @@ class WindowsDeploymentTests(unittest.TestCase):
         with self.assertRaises(sqlite3.DatabaseError):
             prepare_database(self.root)
 
-    def test_cancel_does_not_initialize_database_or_start_gateway(self):
-        with patch('builtins.input', return_value='cancel'), patch('ff14_app.main._run') as gateway:
-            run(self.root)
+    def test_invalid_config_does_not_initialize_database_or_start_gateway(self):
+        (self.root / '.env').write_text('ONEBOT_V11_WS_URLS={}', encoding='utf-8')
+        with patch('ff14_app.main._run') as gateway:
+            with self.assertRaisesRegex(ValueError, 'ONEBOT_V11_WS_URLS'):
+                run(self.root)
         gateway.assert_not_called()
         self.assertFalse((self.root / 'data' / 'ff14_bot.sqlite3').exists())
 
-    def test_confirmed_start_retains_runtime_lock(self):
+    def test_start_without_input_retains_runtime_lock(self):
         def check_lock():
             with self.assertRaises(RuntimeError):
                 with RuntimeLock(self.root / 'data' / 'runtime.lock'):
                     pass
-        with patch('builtins.input', return_value='START'), patch('ff14_app.main._run', side_effect=check_lock) as gateway:
+        with patch('builtins.input', side_effect=EOFError), patch('ff14_app.main._run', side_effect=check_lock) as gateway:
             run(self.root)
         gateway.assert_called_once()
 

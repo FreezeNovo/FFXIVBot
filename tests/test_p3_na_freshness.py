@@ -5,10 +5,10 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from ff14_core.source_models import SourceDocument,ActivityDigestPolicy,MaintenancePolicy
+from ff14_core.source_models import SourceDocument,ActivityDigestPolicy,MaintenancePolicy,ChinaNewsDetail
 from ff14_core.sources import LodestoneAtomSource,HttpResponse,OfficialSourceService,LODESTONE_NEWS_URL
 from ff14_core.lodestone import LodestoneDetailService
-from ff14_core.na_events import parse_na_candidates,LodestoneBodyParser
+from ff14_core.na_events import parse_na_candidates,LodestoneBodyParser,PARSER_VERSION
 from ff14_core.calendar import CalendarQueryService,ActivityDigestWorkflow
 from ff14_core.maintenance import MaintenanceWorkflow,MaintenanceQueryService
 from ff14_core.freshness import evaluate_freshness
@@ -81,6 +81,45 @@ class NAFreshnessTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"304缺少已发送"):
             self.refresh(NOW+timedelta(hours=3))
         self.assertEqual(self.store.get_event_verification('lodestone_topics','1')['last_success_at'],record['last_success_at'])
+
+    def test_legacy_calendar_category_refresh_retains_previous_period_on_failure(self):
+        html = body().replace("Event Period", "Crossover Event Period")
+        parsed, = parse_na_candidates(self.document, html)
+        legacy = replace(parsed, candidate=replace(parsed.candidate, label="Event Period"),
+                         classification="other_operational", classification_label="其他运营活动")
+        source, document_id = self.document.source_id, self.document.document_id
+        current = datetime.now(timezone.utc).replace(microsecond=0)
+        with patch("ff14_core.storage.utc_now_text", return_value=current.isoformat()):
+            self.store.record_china_detail_success(
+                ChinaNewsDetail(source, document_id, self.document.title, self.document.published_at, html, ""),
+                (legacy,), "na-time-v1",
+            )
+        self.assertEqual(self.store.get_documents_needing_detail_review(source, parser_version="na-time-v1"), ())
+        self.assertEqual(self.store.get_documents_needing_detail_review(source, limit=1, parser_version=PARSER_VERSION),
+                         (self.document,))
+        window = ("2026-11-01T00:00:00+00:00", "2026-12-01T00:00:00+00:00")
+        old_entries = self.store.get_calendar_entries(*window, region="global-na")
+        self.assertEqual(old_entries[0].classification, "other_activity")
+        previous = self.store.get_event_verification(source, document_id)
+        self.transport.responses[self.document.url] = HttpResponse(
+            200, b'<div class="news__detail__wrapper"><p>No reported dates</p></div>',
+        )
+        self.refresh(current + timedelta(minutes=1))
+        self.assertEqual(self.store.get_calendar_entries(*window, region="global-na"), old_entries)
+        degraded = self.store.get_event_verification(source, document_id)
+        self.assertEqual(degraded["valid_hash"], previous["valid_hash"])
+        self.assertEqual(degraded["last_success_at"], previous["last_success_at"])
+        self.assertEqual(degraded["error_kind"], "parse_zero")
+
+        self.transport.responses[self.document.url] = HttpResponse(
+            200, ('<div class="news__detail__wrapper">' + html + '</div>').encode(),
+        )
+        self.refresh(current + timedelta(minutes=2))
+        entry, = self.store.get_calendar_entries(*window, region="global-na")
+        self.assertEqual(entry.classification, "seasonal_event")
+        self.assertEqual(entry.title, self.document.title)
+        self.assertEqual(entry.end_at, old_entries[0].end_at)
+        self.assertEqual(self.store.get_event_candidates(source)[0].candidate.candidate_id, legacy.candidate.candidate_id)
 
     def test_48_72_boundaries_manual_retains_and_once_pause_recovers(self):
         self.refresh()

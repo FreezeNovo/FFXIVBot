@@ -69,6 +69,7 @@ class EventCandidate:
     precision: str = "minute"
     time_assumption: str = ""
     end_condition: str = ""
+    period_context: str = ""
 
     def __post_init__(self) -> None:
         if self.end_at is None and (not self.end_condition.strip() or self.kind == "maintenance"):
@@ -85,15 +86,6 @@ class ClassifiedEventCandidate:
     routing: str
     routing_label: str
     reason: str
-
-
-@dataclass(frozen=True)
-class CalendarCategoryOption:
-    """一个分类标签是否整体进入推送日历的管理员策略。"""
-
-    classification_label: str
-    candidate_count: int
-    included: bool
 
 
 @dataclass(frozen=True)
@@ -135,7 +127,6 @@ class ActivityDigestPolicy:
 
     enabled: bool = False
     region: str = "cn"
-    classification_codes: tuple[str, ...] = ()
     timezone: str = "Asia/Shanghai"
     digest_hour: int = 20
     digest_minute: int = 0

@@ -147,7 +147,7 @@ class CalendarPolicyStorageTests(unittest.TestCase):
             self.assertFalse(policy.notify_updates)
             self.assertEqual(StateStore(database).get_meta("schema_version"), SCHEMA_VERSION)
 
-    def test_category_policy_controls_calendar_and_preserves_review_page(self) -> None:
+    def test_legacy_category_policy_cannot_hide_activities_or_bypass_review(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             store = StateStore(Path(temporary_directory) / "state.sqlite3")
             store.initialize()
@@ -197,28 +197,22 @@ class CalendarPolicyStorageTests(unittest.TestCase):
                 routing="review",
             )
 
-            options = {item.classification_label: item for item in store.get_calendar_category_options()}
-            self.assertTrue(options["季节活动"].included)
-            self.assertFalse(options["直播或转播"].included)
-            self.assertEqual(len(store.get_calendar_entries("2026-08-01T00:00:00+08:00", "2026-09-01T00:00:00+08:00")), 1)
-
-            store.set_calendar_category_included("直播或转播", True)
+            with store._connection() as connection:
+                connection.executemany(
+                    "INSERT INTO calendar_category_policy VALUES (?, ?, '2026-08-01T00:00:00+00:00')",
+                    (("季节活动", 0), ("直播或转播", 1)),
+                )
             calendar_entries = store.get_calendar_entries(
                 "2026-08-01T00:00:00+08:00",
                 "2026-09-01T00:00:00+08:00",
             )
-            self.assertEqual({entry.document_id for entry in calendar_entries}, {"seasonal", "live"})
+            self.assertEqual([entry.document_id for entry in calendar_entries], ["seasonal"])
+            self.assertEqual(calendar_entries[0].classification, "seasonal_event")
 
             review = store.get_review_page(page=1, page_size=12)
             self.assertEqual(review.total_count, 1)
             self.assertEqual(review.entries[0].document_id, "live")
 
-            store.set_calendar_category_included("季节活动", False)
-            calendar_entries = store.get_calendar_entries(
-                "2026-08-01T00:00:00+08:00",
-                "2026-09-01T00:00:00+08:00",
-            )
-            self.assertEqual([entry.document_id for entry in calendar_entries], ["live"])
 
     def _record_candidate(
         self,

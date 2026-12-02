@@ -96,3 +96,4 @@ class MessagingPort(Protocol):
 class CommandResult:
     handled: bool
     message: OutboundMessage | None = None
+    followups: tuple[OutboundMessage, ...] = ()

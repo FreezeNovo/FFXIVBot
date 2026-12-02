@@ -158,6 +158,18 @@ class MaintenanceWorkflowTests(unittest.TestCase):
         self.assertIn("即将维护", preview)
         self.assertIn("全区维护公告", preview)
 
+    def test_preview_displays_utc_candidates_in_beijing_time(self) -> None:
+        directory, store, target = self._store()
+        self.addCleanup(directory.cleanup)
+        start = datetime(2026, 12, 1, 5, tzinfo=timezone.utc)
+        self._record_maintenance(store, start=start)
+        workflow = MaintenanceWorkflow(store, MaintenanceQueryService(store))
+        for now in (start - timedelta(hours=1), start):
+            with self.subTest(now=now):
+                preview = workflow.preview(target, now=now)
+                self.assertIn("开始时间: 2026/12/01 13:00 北京时间", preview)
+                self.assertIn("结束时间: 2026/12/01 17:00 北京时间", preview)
+
     def test_announcement_toggle_does_not_disable_reminder(self) -> None:
         temporary_directory, store, target = self._store()
         self.addCleanup(temporary_directory.cleanup)

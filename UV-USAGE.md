@@ -1,6 +1,6 @@
 # UV 使用约束
 
-状态：当前 NoneBot2 应用运行说明，更新于 2026-11-09。当前代码版本为 `0.3.1`，发行限制见 [`CHANGELOG.md`](CHANGELOG.md)，恢复开发核查见 [`TODO.md`](TODO.md)。
+状态：当前 NoneBot2 应用运行说明，更新于 2026-11-28。当前代码版本为 `0.3.1`，发行限制见 [`CHANGELOG.md`](CHANGELOG.md)，恢复开发核查见 [`TODO.md`](TODO.md)。
 
 虚拟环境由 UV 按 `pyproject.toml` 和 `uv.lock` 管理。2026-11-02 起，当前工作区开发与离线基线检查使用 Linux `.venv-linux`。2026-11-06 确认实际部署目标为 Windows 服务器，按 [`WINDOWS-DEPLOYMENT.md`](WINDOWS-DEPLOYMENT.md) 在目标机器独立重建 `.venv`；当前工作区的旧 Windows 环境不删除或覆盖，也不能视为可用部署环境。两个环境均不进入版本控制，不能跨平台复制。
 
@@ -27,7 +27,7 @@ Linux 下运行 `uv sync` / `uv run` 时显式指定 `UV_PROJECT_ENVIRONMENT=.ve
 
 ## Windows 服务器环境与检查
 
-解压部署包可普通双击 `Start-FFXIVBot.cmd`，自动安装当前用户范围的 uv/Python 和锁定依赖，执行检查并在确认后启动。`Start-FFXIVBot.cmd -CheckOnly` 只准备环境和验证，不启动业务任务。配置、按需 UAC 与备份预演见 [快速开始](WINDOWS-QUICKSTART.md)；打包命令为 `.venv-linux/bin/python scripts/build-windows-package.py --output /tmp/FFXIVBot-0.3.1-windows.zip`，输出须尚不存在，不打包本地状态。
+解压部署包可普通双击 `Start-FFXIVBot.cmd`，自动安装当前用户范围的 uv/Python 和锁定依赖，预检通过后直接启动。`Start-FFXIVBot.cmd -CheckOnly` 只准备环境和验证，不启动业务任务。配置、按需 UAC 与备份预演见 [快速开始](WINDOWS-QUICKSTART.md)；打包命令为 `.venv-linux/bin/python scripts/build-windows-package.py --output /tmp/FFXIVBot-0.3.1-windows.zip`，输出须尚不存在，不打包本地状态。
 
 安装、环境重建、完整离线检查及开机自启见 [`WINDOWS-DEPLOYMENT.md`](WINDOWS-DEPLOYMENT.md)。2026-11-09的0.3.1已在目标LTSC独立目录通过165项离线测试，并完成授权覆盖部署；当前状态见[部署记录](.scratch/windows-deployment/deploy-0.3.1-2026-11-09.md)。启动器使用已探测到的完整Python补丁版本创建环境，避免uv minor版本联接被系统拒绝。以下命令在服务器项目根目录执行，当前 Linux 开发入口保持不变：
 
@@ -92,6 +92,14 @@ Windows 将解释器替换为 `.\.venv\Scripts\python.exe`，其余参数相同�
 22→23原始备份为`.pre-v22-to-v23.bak`，`.pre-migration.bak`仍为最近尝试前备份；若从16等其他版本直接升级，版本化名称使用真实源版本。回退必须同时恢复旧代码与匹配的原始旧schema备份，不能把23库交给schema22代码。恢复与WAL处理沿用上文，不删除数据库或账本。
 
 `china-time-v4`升级后，已缓存国服文章会按现有有界队列重新复查，无需手动全量回放；成功后394486即可生成结束待定的活动。尚未完成复查时不能宣称已经入库。开发修复阶段未操作运行库；随后授权Windows部署已启动正常来源与投递workers，394486由有界复查生成候选；本次未试发QQ消息。
+
+### 活动摘要与月历兼容
+
+本次调整沿用 schema 23。SQLite 中的旧群摘要分类字段、旧月历分类表及历史取值保留，当前查询忽略这两处旧筛选。日期去重键、已开始投递的批次内容与分页沿用既有记录。
+
+旧活动首次打开月历时依据已存的时间标签和原题显示，证据不足的记录暂归「其他活动」。国服 `china-time-v4/calendar-v2` 和 NA `na-time-v3` 通过既有有界正文队列逐篇复查，成功后使用完整的时间段证据更新分类。复查失败或无可用区间时继续使用最后有效候选。无需手工重放。
+
+从 23 升级时，可用上节副本预演命令验证完整性，预期 `previous_schema: 23` 与 `preview_schema: 23`。部署备份同时保存代码和 SQLite，以便需要恢复旧分类展示和旧筛选时配套回退。
 
 ## P3 运行参数与诊断
 

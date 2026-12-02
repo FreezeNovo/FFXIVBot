@@ -148,7 +148,9 @@ class NoneBotGateway:
         )
         result = await self._application.command_service.handle(request)
         if result.message is not None:
-            await self._messaging.reply(request, result.message)
+            for message in (result.message, *result.followups):
+                if not (await self._messaging.reply(request, message)).success:
+                    break
 
 
 GATEWAY = NoneBotGateway(APPLICATION, MESSAGING)

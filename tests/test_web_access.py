@@ -7,7 +7,6 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from ff14_core.storage import StateStore
-from ff14_core.source_models import CalendarCategoryOption
 from ff14_web.app import (
     ActivityPolicyUpdate,
     ManualQueryPolicyUpdate,
@@ -15,29 +14,11 @@ from ff14_web.app import (
     MaintenancePolicyUpdate,
     OwnerUpdate,
     TargetUpdate,
-    _render_category_option,
     create_app,
 )
 
 
 class WebAccessTests(unittest.TestCase):
-    def test_calendar_category_controls_have_unique_dom_ids(self) -> None:
-        labels = ("运营活动", "维护", "季节活动", "其他运营活动")
-        rendered = [
-            _render_category_option(
-                CalendarCategoryOption(
-                    classification_label=label,
-                    candidate_count=1,
-                    included=True,
-                )
-            )
-            for label in labels
-        ]
-        ids = [item.split('id="', 1)[1].split('"', 1)[0] for item in rendered]
-        self.assertEqual(len(ids), len(set(ids)))
-        for item, option_id in zip(rendered, ids):
-            self.assertIn(f'for="{option_id}"', item)
-
     def test_access_routes_manage_owner_and_groups(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             store = StateStore(Path(temporary_directory) / "state.sqlite3")
@@ -76,7 +57,7 @@ class WebAccessTests(unittest.TestCase):
                     ending_window_minutes=60,
                 ),
             )
-            self.assertEqual(policy["classification_codes"], ["seasonal_event", "other_operational"])
+            self.assertNotIn("classification_codes", policy)
             self.assertEqual(policy["ending_window_minutes"], 60)
             maintenance = update_maintenance(
                 "67890",
@@ -91,18 +72,13 @@ class WebAccessTests(unittest.TestCase):
             self.assertEqual(maintenance["reminder_window_minutes"], 360)
             self.assertTrue(maintenance["notify_updates"])
             self.assertFalse(maintenance["notify_announcements"])
-            self.assertEqual(
-                access_settings()["targets"][0]["activity_digest"]["classification_codes"],
-                ["seasonal_event", "other_operational"],
-            )
+            self.assertNotIn("classification_codes", access_settings()["targets"][0]["activity_digest"])
             self.assertEqual(
                 access_settings()["targets"][0]["maintenance"]["reminder_window_minutes"],
                 360,
             )
             page = access_page().body.decode("utf-8")
-            self.assertIn('data-digest-classification value="seasonal_event" checked', page)
-            self.assertIn('data-digest-classification value="collaboration_event"', page)
-            self.assertNotIn('data-digest-classifications', page)
+            self.assertNotIn('data-digest-classification', page)
             self.assertIn('开始前<select data-digest-upcoming>', page)
             self.assertIn('value="20160" selected>14 天内', page)
             self.assertIn('value="60" selected>1 小时内', page)
@@ -111,7 +87,7 @@ class WebAccessTests(unittest.TestCase):
             self.assertIn('value="360" selected>开始前 6 小时', page)
             self.assertIn('data-maintenance-updates checked', page)
             self.assertNotIn('value="1440" selected>1440 分钟内', page)
-            self.assertIn('全部勾选或全部取消都表示全部分类', page)
+            self.assertNotIn('推送分类', page)
 
             with self.assertRaises(HTTPException):
                 update_policy(

@@ -6,9 +6,10 @@ from datetime import datetime,timedelta,timezone
 import hashlib
 import re
 from .documents import ContentParser
-from .source_models import EventCandidate, ClassifiedEventCandidate
+from .event_classification import classify_event_periods
+from .source_models import EventCandidate
 
-PARSER_VERSION='na-time-v1'
+PARSER_VERSION='na-time-v3'
 MONTHS={name.lower():index for index,names in enumerate((('January','Jan'),('February','Feb'),('March','Mar'),('April','Apr'),('May',),('June','Jun'),('July','Jul'),('August','Aug'),('September','Sep','Sept'),('October','Oct'),('November','Nov'),('December','Dec')),1) for name in names}
 MONTH='(?:'+ '|'.join(sorted(MONTHS,key=len,reverse=True))+r')\.?'
 DATE=rf'(?:(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+)?{MONTH}\s+\d{{1,2}}(?:,\s*\d{{4}})?'
@@ -18,6 +19,12 @@ RANGE=re.compile(rf'(?P<start>{DATE}\s+(?:(?:at|from)\s+)?{CLOCK})\s*(?P<tz1>{ZO
 DATE_PART=re.compile(rf'(?P<month>{MONTH})\s+(?P<day>\d{{1,2}})(?:,\s*(?P<year>\d{{4}}))?',re.I)
 CLOCK_PART=re.compile(r'(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<period>a|p)\.m\.',re.I)
 ALLOWED_LABELS=('Date & Time','Event Period','Campaign Period','Entry Period','Archive Availability','Sale Period','Live Stream Schedule','Schedule','Seasonal Event')
+_PERIOD_LABEL = re.compile(
+    r"\b(?:" + "|".join(re.escape(label) for label in (
+        "Collaboration Event Period", "Crossover Event Period", "Broadcast Schedule", *ALLOWED_LABELS,
+    )) + r")\b",
+    re.IGNORECASE,
+)
 
 
 def _moment(text, zone, default=None, year=None):
@@ -36,15 +43,53 @@ def _moment(text, zone, default=None, year=None):
     return datetime(y,month,day,hour,int(clock['minute'] or 0),tzinfo=timezone(timedelta(hours=offset)))
 
 
+class _PeriodTextParser(ContentParser):
+    """保留章节起点，以便同节的多个区间共用分类证据。"""
+
+    def __init__(self, url):
+        super().__init__(url)
+        self.sections = []
+
+    def handle_starttag(self, tag, attrs):
+        super().handle_starttag(tag, attrs)
+        if not self.ignored and tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+            self.sections.append(self.text)
+            self.parts.clear()
+
+    def section_text(self):
+        # ContentParser.text 已归一化正文空白；换行仅表示标题起点。
+        return "\n".join([*self.sections, self.text])
+
+
 def parse_na_candidates(document, content_html):
-    parser=ContentParser(document.url);parser.feed(content_html);text=parser.text
+    parser = _PeriodTextParser(document.url)
+    parser.feed(content_html)
+    text = parser.section_text()
     # Publication may supply an omitted *year*, never the activity start date/time.
     try:publication=datetime.fromisoformat(document.published_at) if document.published_at else None
     except ValueError:publication=None
     candidates=[]
+    previous_end = 0
+    active_label = ""
+    heading_context = ""
+    has_period_label = False
     for match in RANGE.finditer(text):
         prefix=text[max(0,match.start()-180):match.start()]
-        if not any(label.lower() in text[:match.start()].lower() for label in ALLOWED_LABELS):continue
+        section = text[previous_end:match.start()]
+        previous_end = match.end()
+        before_heading, new_heading, after_heading = section.partition("\n")
+        if new_heading:
+            has_period_label = has_period_label or bool(_PERIOD_LABEL.search(before_heading))
+            section = after_heading.replace("\n", " ")
+        labels = list(_PERIOD_LABEL.finditer(section))
+        if new_heading or labels:
+            active_label = labels[-1].group() if labels else ""
+            heading_context = section[-180:]
+            period_context = heading_context
+        else:
+            period_context = heading_context + " " + section[-180:]
+        has_period_label = has_period_label or bool(labels)
+        if not has_period_label:continue
         if re.search(r'(?:around|approximately|sometime between)\s*$',prefix,re.I):continue
         zone1=(match['tz1'] or match['tz2'] or '').strip('()').upper()
         zone2=(match['tz2'] or match['tz1'] or '').strip('()').upper()
@@ -62,9 +107,21 @@ def parse_na_candidates(document, content_html):
         except (ValueError,KeyError):continue
         evidence=match.group(0)
         maintenance=document.category=='Maintenance'
-        candidate=EventCandidate(document.source_id,document.document_id,document.title,hashlib.sha256((document.source_id+document.document_id+evidence).encode()).hexdigest()[:24],'maintenance' if maintenance else 'activity','Date & Time' if maintenance else 'Event Period',evidence,start.astimezone(timezone.utc).isoformat(),end.astimezone(timezone.utc).isoformat(),zone1 if zone1==zone2 else zone1+'→'+zone2,'explicit',region='global-na',url=document.url,time_assumption='显式PST/PDT固定offset；省略年份时使用官方文章年份；跨年结束补一年')
-        candidates.append(ClassifiedEventCandidate(candidate,'maintenance' if maintenance else 'other_operational','维护' if maintenance else '其他运营活动','maintenance_candidate' if maintenance else 'calendar_candidate','维护候选' if maintenance else '日历候选','Lodestone正文明确区间；显式PST/PDT固定offset；省略年份时使用官方文章年份，跨年结束补一年。'))
-    return tuple(candidates)
+        candidate = EventCandidate(
+            source_id=document.source_id, document_id=document.document_id, title=document.title,
+            candidate_id=hashlib.sha256((document.source_id+document.document_id+evidence).encode()).hexdigest()[:24],
+            kind="maintenance" if maintenance else "activity",
+            label=active_label,
+            evidence_text=evidence,
+            start_at=start.astimezone(timezone.utc).isoformat(),
+            end_at=end.astimezone(timezone.utc).isoformat(),
+            timezone=zone1 if zone1 == zone2 else zone1+'→'+zone2,
+            confidence="explicit", region="global-na", url=document.url,
+            time_assumption="显式PST/PDT固定offset；省略年份时使用官方文章年份；跨年结束补一年",
+            period_context=period_context,
+        )
+        candidates.append(candidate)
+    return classify_event_periods(candidates)
 
 
 class LodestoneBodyParser(HTMLParser):

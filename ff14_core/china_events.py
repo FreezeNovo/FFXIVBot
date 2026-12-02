@@ -13,11 +13,15 @@ from html import unescape
 from html.parser import HTMLParser
 from zoneinfo import ZoneInfo
 
-from .source_models import EventCandidate
+from .event_classification import classify_event_periods
+from .source_models import ClassifiedEventCandidate, EventCandidate
 
 
 CHINA_TIMEZONE = ZoneInfo("Asia/Shanghai")
 PARSER_VERSION = "china-time-v4"
+# Classification-only upgrades use the existing bounded detail review without
+# changing the stable IDs derived from the time parser version.
+DETAIL_PARSER_VERSION = f"{PARSER_VERSION}/calendar-v2"
 
 # 这些标签来自当前缓存的国服官网正文。新标签必须先以真实文章 fixture 验证，
 # 不使用宽泛的“任意 XX 时间”规则，避免把说明文字误认为活动时间。
@@ -125,11 +129,31 @@ def parse_event_candidates(
     title: str,
     content_text: str,
 ) -> tuple[EventCandidate, ...]:
+    return tuple(period.candidate for period in parse_classified_event_periods(
+        source_id=source_id, document_id=document_id, title=title, content_text=content_text,
+    ))
+
+
+def parse_classified_event_periods(
+    *,
+    source_id: str,
+    document_id: str,
+    title: str,
+    content_text: str,
+) -> tuple[ClassifiedEventCandidate, ...]:
     """从明确时间或已支持的结束条件生成候选，不推测未知日期。"""
 
     candidates: list[EventCandidate] = []
-    seen_candidate_ids: set[str] = set()
-    for match in _TIME_RANGE_PATTERN.finditer(content_text):
+    exact_ranges = list(_TIME_RANGE_PATTERN.finditer(content_text))
+    date_ranges = list(_DATE_RANGE_PATTERN.finditer(content_text))
+    conditional_ranges = list(_CONDITIONAL_RANGE_PATTERN.finditer(content_text))
+    context_by_start: dict[int, str] = {}
+    previous_end = 0
+    for match in sorted((*exact_ranges, *date_ranges, *conditional_ranges), key=lambda item: item.start()):
+        context_by_start[match.start()] = content_text[max(previous_end, match.start() - 160):match.start()]
+        previous_end = match.end()
+
+    for match in exact_ranges:
         label = match.group("label")
         try:
             start = _parse_full_time(match.group("start"))
@@ -148,9 +172,6 @@ def parse_event_candidates(
         candidate_id = hashlib.sha256(
             f"{PARSER_VERSION}|{kind}|{label}|{start.isoformat()}|{end.isoformat()}".encode("utf-8")
         ).hexdigest()[:20]
-        if candidate_id in seen_candidate_ids:
-            continue
-        seen_candidate_ids.add(candidate_id)
         candidates.append(
             EventCandidate(
                 source_id=source_id,
@@ -164,9 +185,10 @@ def parse_event_candidates(
                 end_at=end.isoformat(),
                 timezone="Asia/Shanghai",
                 confidence="high",
+                period_context=context_by_start[match.start()],
             )
         )
-    for match in _DATE_RANGE_PATTERN.finditer(content_text):
+    for match in date_ranges:
         label = match.group("label")
         try:
             start = _parse_date_only(match.group("start"))
@@ -178,9 +200,6 @@ def parse_event_candidates(
         candidate_id = hashlib.sha256(
             f"{PARSER_VERSION}|{kind}|{label}|{start.isoformat()}|{end.isoformat()}".encode("utf-8")
         ).hexdigest()[:20]
-        if candidate_id in seen_candidate_ids:
-            continue
-        seen_candidate_ids.add(candidate_id)
         candidates.append(
             EventCandidate(
                 source_id=source_id,
@@ -196,9 +215,10 @@ def parse_event_candidates(
                 confidence="high",
                 precision="day",
                 time_assumption="仅日期，按Asia/Shanghai日边界显示，不具备精确提醒资格",
+                period_context=context_by_start[match.start()],
             )
         )
-    for match in _CONDITIONAL_RANGE_PATTERN.finditer(content_text):
+    for match in conditional_ranges:
         label = match.group("label")
         kind = _LABEL_KIND[label]
         if kind == "maintenance":
@@ -211,17 +231,15 @@ def parse_event_candidates(
         candidate_id = hashlib.sha256(
             f"{PARSER_VERSION}|{kind}|{label}|{start.isoformat()}|{condition}".encode("utf-8")
         ).hexdigest()[:20]
-        if candidate_id in seen_candidate_ids:
-            continue
-        seen_candidate_ids.add(candidate_id)
         candidates.append(EventCandidate(
             source_id=source_id, document_id=document_id, title=title,
             candidate_id=candidate_id, kind=kind, label=label,
             evidence_text=match.group(0), start_at=start.isoformat(), end_at=None,
             timezone="Asia/Shanghai", confidence="high", end_condition=condition,
             time_assumption="开始时间明确；结束时间待定，保留原文条件，不推测版本日期",
+            period_context=context_by_start[match.start()],
         ))
-    return tuple(candidates)
+    return classify_event_periods(candidates)
 
 
 def _parse_full_time(value: str) -> datetime:

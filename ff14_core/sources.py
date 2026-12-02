@@ -18,8 +18,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
-from .china_classification import classify_event_candidate
-from .china_events import PARSER_VERSION, extract_plain_text, parse_event_candidates
+from .china_events import DETAIL_PARSER_VERSION as PARSER_VERSION, extract_plain_text, parse_classified_event_periods
 from .source_models import ChinaNewsDetail, SourceDocument, SourceHealth
 from .storage import StateStore
 from .diagnostics import safe_reason, diagnostic
@@ -84,7 +83,7 @@ class UrllibHttpTransport:
         *,
         proxy_url: str | None = None,
         max_attempts: int = 3,
-        user_agent: str = "FFXIVBot/0.3.1 official-source",
+        user_agent: str = "FFXIVBot/0.3.2 official-source",
     ) -> None:
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
@@ -670,13 +669,12 @@ class ChinaNewsDetailService:
                 self._store.record_verification_attempt(detail.source_id,detail.document_id,error="当前正文没有可核实的活动时间",error_kind="parse_zero")
             self._store.finish_article_observation(document.source_id,document.document_id)
             return 0
-        parsed_candidates = parse_event_candidates(
+        candidates = parse_classified_event_periods(
             source_id=detail.source_id,
             document_id=detail.document_id,
             title=detail.title,
             content_text=detail.content_text,
         )
-        candidates = tuple(classify_event_candidate(item) for item in parsed_candidates)
         self._store.record_china_detail_success(detail, candidates, PARSER_VERSION)
         return len(candidates)
 

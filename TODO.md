@@ -2,8 +2,24 @@
 
 当前运行状态（2026-11-09）：已按用户授权将`0.3.1`覆盖部署到`win-ltsc`的`D:\FFXIVBot`，运行库schema23。Windows165项离线测试全通过；私密冷备、副本预演、35张原有表/字段保留、连接配置不变与启动核验通过。8个本机页面HTTP200、仅回环监听、NapCat online/good；394486已显示结束待定，392112为manual_only。当前部署证据见 [覆盖部署记录](.scratch/windows-deployment/deploy-0.3.1-2026-11-09.md)。历史P3、schema16/22和先前部署记录保留供追溯；长期运行、开机自启及本次部署群收件仍未验收。产品目标见[GOAL.md](GOAL.md)，架构见[ARCHITECTURE.md](ARCHITECTURE.md)。
 
+## 活动摘要与月历调整（2026-11-28）
+
+[任务规格](.scratch/calendar-filters/spec.md)已在工作区实现，正式环境待部署。
+
+- [x] [移除群摘要类型筛选](.scratch/calendar-filters/issues/01-digest.md)
+- [x] [统一国服与 NA 的月历分类](.scratch/calendar-filters/issues/02-classification.md)
+- [x] [实现月历组合筛选与配色](.scratch/calendar-filters/issues/03-month-view.md)
+- [x] [验证旧库兼容与投递连续性](.scratch/calendar-filters/issues/04-upgrade.md)
+
+Linux 锁文件和依赖检查通过，162 项测试通过，1 项 Windows 专属测试跳过。Windows LTSC 临时目录中的代码副本通过锁文件、依赖和全部 163 项测试。合成 schema 23 副本重复初始化通过，确认已经完成的当天摘要保持去重，部分已发送的批次沿用原剩余页。浏览器覆盖 1360px 和 390px，真实群投递留待正式环境验收。操作和旧数据处理见 [WebUI](WEBUI.md#当前功能) 与 [运行说明](UV-USAGE.md#活动摘要与月历兼容)。
+
+2026-12-02 修复国服联动开放期和 NA 同一章节后续场次的分类。[回归测试](tests/test_event_classification.py)覆盖两种国服标签、NA 同节多场及换节。Linux 离线基线 164 项通过，1 项 Windows 专属测试跳过；本次修复待 Windows 验收。
+
 ## 当前发行基线
 
+- 2026-12-02 发布 0.3.2。维护查询与提醒共用北京时间显示，回归覆盖数据库 UTC 候选的即将维护和正在维护两种状态。
+
+- 2026-11-28 Windows 启动器移除 `START` 确认。回归测试覆盖无标准输入时直接启动、持有运行锁、配置无效及迁移预演失败时停止。`bash scripts/check-linux.sh` 的锁文件和依赖检查通过，165 项测试中 164 项通过，1 项 Windows 专属测试跳过。本次变更尚未部署到 Windows 服务器。
 - 2026-11-09 本地修复版本`0.3.1` / schema `23`：修复WebUI新页布局、国服版本维护结束条件及明确跳转的人工核查状态，验证和部署边界见 [本轮记录](#webui与日历修复2026-11-09)。该开发阶段尚未更新服务器，随后按用户授权部署，见下方Windows覆盖部署记录。
 - 历史首次部署检查（2026-11-09，0.3.0）：Windows实际部署已运行，回环WebUI/healthz正常、已有NapCat连接，provider只读get_status为online/good，SQLite22完整性与外键通过，三类新闻列表抓取成功；1篇国服正文缺Content且尚无成功核实，未生成该篇活动，需后续单独排查。1个群启用国服20:00摘要和维护提醒，新公告关闭，账本暂无投递候选；未重启或试发，不将本次检查等同于群收件与长期验收，见 [报告](.scratch/windows-deployment/runtime-status-2026-11-09.md)。
 - 2026-11-09 已将源码托管到 [`FreezeNovo/FFXIVBot`](https://github.com/FreezeNovo/FFXIVBot)：本机GitHub登录完成，`main`与原始提交历史、`v0.3.0`注解标签已推送，本地`main`跟踪`origin/main`；入口见 [仓库首页](README.md)。当前文件与历史敏感信息检查未发现匹配；锁文件、依赖兼容检查通过，工作区和仅含已提交文件的干净副本均完成148项离线测试（147项成功、1项Windows专属跳过）。迁移期间新增的未提交Windows修复保留在本地，未纳入本次已验证提交。按用户决定暂不配置云端开发平台；本地连接配置、业务数据库、日志、虚拟环境与构建产物不上传，未启动正式应用。
@@ -11,7 +27,7 @@
 - 2026-11-06 用户确认 Linux 开发、Windows 服务器部署；已按当前代码核对并补充 [Windows 部署指南](WINDOWS-DEPLOYMENT.md)。本次仅文档变更，未重建旧 Windows 环境、未启动应用或迁移正式库；Windows 原生依赖安装、全套测试、系统锁、开机自启、恢复及长期运行仍待目标服务器实测。
 - 2026-11-08 增加 [解压部署包及快速开始](WINDOWS-QUICKSTART.md)：`Start-FFXIVBot.cmd` / `scripts/start-windows.ps1` 自动安装当前用户范围的固定 uv、Python 3.14及锁定依赖；串行安装和运行锁保护，失败即停，只读验证配置，旧库先备份/副本预演，输入 `START` 后才加载网关。UAC仅按需修复原用户对解压目录的权限，不提权安装器或Bot。`scripts/build-windows-package.py` 用允许清单生成不含本地状态的ZIP与SHA256清单。新增10项Linux可执行自动测试，另有1项Windows专属.NET/msvcrt锁互操作测试；生命周期测试保留Windows必要环境并在网络拦截前创建事件循环。Windows安装/UAC和真实部署仍未实测；本轮未启动正式应用、未迁移正式库或发送消息。
 - 本轮验证：`UV_CACHE_DIR=/tmp/ffxivbot-uv-cache bash scripts/check-linux.sh` 锁文件与30包兼容检查通过，148项测试中147项通过、1项Windows专属测试跳过（Linux Python 3.14.9）。受限执行环境的asyncio跨线程唤醒曾停滞，检查在获准的隔离限制外离线运行后通过；未以此修改业务实现。Microsoft官方便携PowerShell 7.4.6在Linux上完成启动脚本解析、native退出码、空格/中文/单引号路径和写入探针清理检查；这些不替代Windows PowerShell 5.1与UAC实测。
-- 当前代码版本：`0.3.1`（2026-11-09），包含P3及本页WebUI/日历修复；`0.3.0`、`0.2.0`为历史发行基线。
+- 当前代码版本：`0.3.2`（2026-11-09），包含P3及本页WebUI/日历修复；`0.3.0`、`0.2.0`为历史发行基线。
 - 代码schema为`23`，当前Windows运行库已由`22`升级为`23`并通过完整性/外键检查；既有Linux库的schema16升级历史见下方记录，本轮未操作该库。升级行为见 [`UV-USAGE.md`](UV-USAGE.md#schema-23-升级与恢复)。
 - 国服实时列表20篇→详情正文→机械版本→群策略→公告候选→持久attempt→真实投递/读回→人工确认已通过，1条消息且重复tick/服务重建均不重发，见 [全链路报告](.scratch/p3-news-and-global/cn-end-to-end-acceptance.md)。采用隔离库受控回放，正常新订阅不补历史也已验证。
 
@@ -119,7 +135,6 @@ git diff --check
 - 来源自动轮询已由统一 NoneBot 进程后台任务提供；真实 NapCat 连接下的长期运行仍待验收。
 - 来源传输已支持超时、代理入口、条件请求、有限退避和 schema 退化记录；真实上游的 ETag/304 行为仍需在线观察。
 - 国际服当前仅实现NA新闻/Topics正文与明确时间；JP/EU/OC、翻译/中文摘要及任意自然语言时间解析均未实现。上游观测盲区见 [数据源契约](DATA-SOURCES.md#p3-契约复核2026-11-04-实测)。
-- WebUI 已支持每群活动摘要的区域、稳定分类代码、时间和时间窗口；月历的历史分类筛选仍保留全局兼容策略。
 - 解析成功为零条时会记录空结果并保留最后有效候选；parser/schema 退化会保留旧快照并记录错误。国服当前不做自动取消判定，活动时间调整会替换未来候选。
 - 详情复查队列不再只依赖最新 N 篇；队列容量和复查间隔仍需结合生产数据调优。
 - 新公告已扩展既有账本，具有独立scope、群基线、文章版本、成员与批次；普通命令回复结果的完整处理仍属P5。

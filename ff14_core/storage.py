@@ -7,15 +7,15 @@ import json
 import re
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 from typing import Iterator
 from uuid import uuid4
 
+from .event_classification import CALENDAR_CATEGORIES, classify_period
 from .messaging import TargetRef, SendResult
 from .source_models import (
-    CalendarCategoryOption,
     CalendarEntry,
     ChinaNewsDetail,
     ClassifiedEventCandidate,
@@ -570,24 +570,22 @@ class StateStore(P3StoreMethods):
     def get_activity_digest_policy(self, target_id: str) -> ActivityDigestPolicy:
         with self._connection() as connection:
             row = connection.execute(
-                "SELECT enabled, region, classification_codes_json, timezone, digest_hour, "
+                "SELECT enabled, region, timezone, digest_hour, "
                 "digest_minute, upcoming_window_minutes, ending_window_minutes, regions_json "
                 "FROM activity_digest_policy WHERE target_id = ?",
                 (target_id,),
             ).fetchone()
         if row is None:
             return ActivityDigestPolicy()
-        codes = json.loads(str(row[2]))
         return ActivityDigestPolicy(
             enabled=bool(row[0]),
             region=str(row[1]),
-            classification_codes=tuple(str(code) for code in codes),
-            timezone=str(row[3]),
-            digest_hour=int(row[4]),
-            digest_minute=int(row[5]),
-            upcoming_window_minutes=int(row[6]),
-            ending_window_minutes=int(row[7]),
-            regions=tuple(json.loads(row[8])) if row[8] else (str(row[1]),),
+            timezone=str(row[2]),
+            digest_hour=int(row[3]),
+            digest_minute=int(row[4]),
+            upcoming_window_minutes=int(row[5]),
+            ending_window_minutes=int(row[6]),
+            regions=tuple(json.loads(row[7])) if row[7] else (str(row[1]),),
         )
 
     def set_activity_digest_policy(
@@ -607,9 +605,9 @@ class StateStore(P3StoreMethods):
                 "INSERT INTO activity_digest_policy("
                 "target_id, enabled, region, classification_codes_json, timezone, digest_hour, "
                 "digest_minute, upcoming_window_minutes, ending_window_minutes, updated_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                ") VALUES (?, ?, ?, '[]', ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(target_id) DO UPDATE SET enabled = excluded.enabled, "
-                "region = excluded.region, classification_codes_json = excluded.classification_codes_json, "
+                "region = excluded.region, "
                 "timezone = excluded.timezone, digest_hour = excluded.digest_hour, "
                 "digest_minute = excluded.digest_minute, "
                 "upcoming_window_minutes = excluded.upcoming_window_minutes, "
@@ -618,7 +616,6 @@ class StateStore(P3StoreMethods):
                     target_id,
                     int(policy.enabled),
                     policy.region,
-                    json.dumps(policy.classification_codes, ensure_ascii=True),
                     policy.timezone,
                     policy.digest_hour,
                     policy.digest_minute,
@@ -1528,90 +1525,56 @@ class StateStore(P3StoreMethods):
             if item.candidate.kind == "maintenance" and item.candidate.region == region and item.candidate.precision=="minute"
         )
 
-    def get_calendar_category_options(self) -> tuple[CalendarCategoryOption, ...]:
-        """返回所有当前分类的有效日历策略，未设置时使用既有候选路由作为默认值。"""
-
-        with self._connection() as connection:
-            rows = connection.execute(
-                "SELECT candidate.classification_label, COUNT(*), "
-                "COALESCE(policy.included, MAX(CASE WHEN candidate.routing = 'calendar_candidate' THEN 1 ELSE 0 END)) "
-                "FROM event_candidate AS candidate "
-                "LEFT JOIN calendar_category_policy AS policy "
-                "ON policy.classification_label = candidate.classification_label "
-                "GROUP BY candidate.classification_label, policy.included "
-                "ORDER BY candidate.classification_label"
-            ).fetchall()
-        return tuple(
-            CalendarCategoryOption(
-                classification_label=str(row[0]),
-                candidate_count=int(row[1]),
-                included=bool(row[2]),
-            )
-            for row in rows
-        )
-
-    def set_calendar_category_included(self, classification_label: str, included: bool) -> None:
-        with self._connection() as connection:
-            exists = connection.execute(
-                "SELECT 1 FROM event_candidate WHERE classification_label = ? LIMIT 1",
-                (classification_label,),
-            ).fetchone()
-            if exists is None:
-                raise ValueError("未知活动分类")
-            connection.execute(
-                "INSERT INTO calendar_category_policy(classification_label, included, updated_at) "
-                "VALUES (?, ?, ?) "
-                "ON CONFLICT(classification_label) DO UPDATE SET "
-                "included = excluded.included, updated_at = excluded.updated_at",
-                (classification_label, int(included), utc_now_text()),
-            )
-
     def get_calendar_entries(
         self,
         start_at: str,
         end_at: str,
         *,
         region: str | None = None,
-        classification_codes: tuple[str, ...] = (),
-        use_global_categories: bool = True,
+        activity_only: bool = False,
         include_window_end: bool = False,
     ) -> tuple[CalendarEntry, ...]:
-        """取得与给定半开时间区间相交，且分类策略已选入日历的候选。"""
+        """取得与时间窗口相交的活动及维护，摘要只取活动路由。"""
 
-        filters = [
-            "COALESCE(policy.included, CASE WHEN candidate.routing = 'calendar_candidate' THEN 1 ELSE 0 END) = 1"
-            if use_global_categories else "candidate.routing = 'calendar_candidate'"
-        ]
+        routes = ("calendar_candidate",) if activity_only else ("calendar_candidate", "maintenance_candidate")
+        route_parameters = ", ".join("?" for _ in routes)
+        filters = [f"candidate.routing IN ({route_parameters})"]
         start_operator = "<=" if include_window_end else "<"
-        parameters: list[object] = [end_at, start_at]
+        parameters: list[object] = [end_at, start_at, *routes]
         if region is not None:
             filters.append("candidate.region = ?")
             parameters.append(region)
-        if classification_codes:
-            filters.append(
-                "candidate.classification IN ("
-                + ", ".join("?" for _ in classification_codes)
-                + ")"
-            )
-            parameters.extend(classification_codes)
-        filter_sql = " AND " + " AND ".join(filters) if filters else ""
+        filter_sql = " AND ".join(filters)
         with self._connection() as connection:
             rows = connection.execute(
                 "SELECT candidate.document_id, document.title, document.url, candidate.classification_label, "
                 "candidate.routing_label, candidate.start_at, candidate.end_at, candidate.evidence_text, "
-                "candidate.region, candidate.classification, candidate.source_id,candidate.precision,candidate.end_condition "
+                "candidate.region, candidate.classification, candidate.source_id, candidate.precision, "
+                "candidate.end_condition, candidate.kind, candidate.label "
                 "FROM event_candidate AS candidate "
                 "JOIN source_document AS document "
                 "ON document.source_id = candidate.source_id AND document.document_id = candidate.document_id "
-                "LEFT JOIN calendar_category_policy AS policy "
-                "ON policy.classification_label = candidate.classification_label "
                 f"WHERE julianday(candidate.start_at) {start_operator} julianday(?) "
-                "AND (candidate.end_at IS NULL OR julianday(candidate.end_at) >= julianday(?)) "
-                + filter_sql
-                + " ORDER BY candidate.start_at ASC, candidate.document_id ASC",
+                "AND (candidate.end_at IS NULL OR julianday(candidate.end_at) > julianday(?)) "
+                f"AND {filter_sql} ORDER BY julianday(candidate.start_at), candidate.document_id, "
+                "candidate.source_id, candidate.candidate_id",
                 parameters,
             ).fetchall()
-        return tuple(_calendar_entry_from_row(row) for row in rows)
+        entries = []
+        for row in rows:
+            entry = _calendar_entry_from_row(row)
+            if activity_only:
+                entries.append(entry)
+                continue
+            classification = entry.classification
+            if classification not in CALENDAR_CATEGORIES:
+                classification, _ = classify_period(
+                    kind=str(row[13]), label=str(row[14]), title=entry.title, region=entry.region,
+                )
+            entries.append(replace(
+                entry, classification=classification, classification_label=CALENDAR_CATEGORIES[classification],
+            ))
+        return tuple(entries)
 
     def get_review_page(self, page: int, page_size: int) -> ReviewPage:
         if page < 1:

@@ -39,7 +39,7 @@ class CalendarQueryService:
         window_end = local_now + timedelta(minutes=policy.upcoming_window_minutes)
         entries = tuple(entry for region in policy.selected_regions for entry in self._store.get_calendar_entries(
             window_start.isoformat(), window_end.isoformat(), region=region,
-            classification_codes=policy.classification_codes, use_global_categories=False, include_window_end=True,
+            activity_only=True, include_window_end=True,
         ))
         ongoing: list[CalendarEntry] = []
         upcoming: list[CalendarEntry] = []
@@ -146,7 +146,7 @@ class ActivityDigestRenderer:
         if not entries:
             return
         lines.append(f"【{heading}】")
-        for entry in entries[:8]:
+        for entry in entries:
             timestamp = (
                 entry.end_at if time_label in {"进行至", "结束时间"} else entry.start_at
             )
@@ -161,8 +161,6 @@ class ActivityDigestRenderer:
                 lines.append("核实提示："+entry.verification_warning)
             elif entry.last_verified_at:
                 lines.append("最近核实："+entry.last_verified_at)
-        if len(entries) > 8:
-            lines.append(f"另有 {len(entries) - 8} 项未显示。")
 
 
 class ActivityDigestWorkflow:

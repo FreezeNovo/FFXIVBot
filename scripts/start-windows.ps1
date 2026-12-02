@@ -164,8 +164,8 @@ try {
         Write-Host 'Keeping [] starts local management and source polling without connecting QQ.'
         Start-Process -FilePath "$env:SystemRoot\System32\notepad.exe" -ArgumentList ('"' + $envFile + '"') -Wait
     }
-    # Python reacquires the same lock and retains it through backup, confirmation
-    # and the actual gateway lifecycle. A competing runtime wins safely or fails.
+    # Python reacquires the same lock and retains it through preflight and the
+    # gateway lifecycle. A competing runtime wins safely or fails.
     $runtimeGuard.Dispose(); $runtimeGuard = $null
     Write-Host 'Starting deployment preflight. Keep this window open; Ctrl+C stops the bot.'
     Invoke-Checked $python @('-m', 'ff14_app.windows_deploy')

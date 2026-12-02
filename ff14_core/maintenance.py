@@ -66,11 +66,11 @@ class MaintenanceRenderer:
         if digest.ongoing:
             lines.append("【正在维护】")
             for entry in digest.ongoing[:8]:
-                lines.extend(_entry_lines(entry, "结束时间"))
+                lines.extend(_entry_lines(entry))
         if digest.upcoming:
             lines.append("【即将维护】")
             for entry in digest.upcoming[:8]:
-                lines.extend(_entry_lines(entry, "开始时间"))
+                lines.extend(_entry_lines(entry))
         if not digest.ongoing and not digest.upcoming:
             lines.append("当前没有已知的进行中或即将开始维护。")
         return "\n".join(lines)
@@ -82,13 +82,10 @@ class MaintenanceRenderer:
         reason: str,
     ) -> str:
         candidate = item.candidate
-        start = datetime.fromisoformat(candidate.start_at).astimezone(ZoneInfo("Asia/Shanghai"))
-        end = datetime.fromisoformat(candidate.end_at).astimezone(ZoneInfo("Asia/Shanghai"))
         lines = [
             f"FF14 {'国服' if candidate.region=='cn' else _region_prefix(candidate.region)}维护：{reason}",
             f"{_region_prefix(candidate.region)}-{candidate.title}",
-            f"开始时间: {start:%Y/%m/%d %H:%M}",
-            f"结束时间: {end:%Y/%m/%d %H:%M}",
+            *_time_lines(candidate.start_at, candidate.end_at),
             f"依据：{candidate.evidence_text}",
         ]
         if candidate.url:
@@ -218,13 +215,17 @@ def _to_entry(item: ClassifiedEventCandidate):
     )
 
 
-def _entry_lines(entry, time_label: str) -> tuple[str, ...]:
-    start = datetime.fromisoformat(entry.start_at)
-    end = datetime.fromisoformat(entry.end_at)
+def _entry_lines(entry) -> tuple[str, ...]:
+    return (f"{_region_prefix(entry.region)}-{entry.title}", *_time_lines(entry.start_at, entry.end_at))
+
+
+def _time_lines(start_at: str, end_at: str) -> tuple[str, str]:
+    display_zone = ZoneInfo("Asia/Shanghai")
+    start = datetime.fromisoformat(start_at).astimezone(display_zone)
+    end = datetime.fromisoformat(end_at).astimezone(display_zone)
     return (
-        f"{_region_prefix(entry.region)}-{entry.title}",
-        f"开始时间: {start:%Y/%m/%d %H:%M}",
-        f"结束时间: {end:%Y/%m/%d %H:%M}",
+        f"开始时间: {start:%Y/%m/%d %H:%M} 北京时间",
+        f"结束时间: {end:%Y/%m/%d %H:%M} 北京时间",
     )
 
 
