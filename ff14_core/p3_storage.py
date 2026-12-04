@@ -44,6 +44,35 @@ def migrate_p3(connection, ensure_column, *, target_version=22):
         connection.execute("CREATE TABLE IF NOT EXISTS digest_member(notification_id TEXT NOT NULL,source_id TEXT NOT NULL,document_id TEXT NOT NULL,valid_hash TEXT,PRIMARY KEY(notification_id,source_id,document_id))")
 
 
+def migrate_news_regions(connection):
+    """将旧全选范围收为每群每区一个生效点，保留待发成员和已发送基线。"""
+    if "category" not in {row[1] for row in connection.execute("PRAGMA table_info(news_scope)")}:
+        return
+    scopes = connection.execute(
+        "SELECT target_id, region, epoch FROM news_scope WHERE active=1 "
+        "ORDER BY target_id, region, watermark_at, epoch"
+    ).fetchall()
+    regional_epochs = {}
+    for target, region, epoch in scopes:
+        canonical = regional_epochs.setdefault((target, region), epoch)
+        if canonical == epoch:
+            continue
+        connection.execute(
+            "INSERT INTO news_observation SELECT target_id, source_id, document_id, ?, "
+            "baseline_version, last_sent_version FROM news_observation WHERE epoch=? "
+            "ON CONFLICT(target_id,source_id,document_id,epoch) DO UPDATE SET "
+            "baseline_version=MIN(baseline_version,excluded.baseline_version), "
+            "last_sent_version=NULLIF(MAX(COALESCE(last_sent_version,0), "
+            "COALESCE(excluded.last_sent_version,0)),0)", (canonical, epoch)
+        )
+        connection.execute("DELETE FROM news_observation WHERE epoch=?", (epoch,))
+        connection.execute("UPDATE news_item SET epoch=? WHERE epoch=?", (canonical, epoch))
+        connection.execute("DELETE FROM news_scope WHERE epoch=?", (epoch,))
+    connection.execute("ALTER TABLE news_scope DROP COLUMN category")
+    connection.execute("CREATE UNIQUE INDEX news_active_region ON news_scope(target_id,region) WHERE active=1")
+    connection.execute("UPDATE announcement_policy SET payload=json_remove(payload,'$.categories')")
+
+
 class P3StoreMethods:
     def get_runtime_settings(self) -> RuntimeSettings:
         with self._connection() as connection:
@@ -105,29 +134,30 @@ class P3StoreMethods:
         with self._connection() as c:
             row=c.execute('SELECT payload FROM announcement_policy WHERE target_id=?',(target_id,)).fetchone()
         if not row:return AnnouncementPolicy()
-        data=json.loads(row[0]);data['regions']=tuple(data['regions']);data['categories']=tuple(data['categories'])
+        data=json.loads(row[0]);data['regions']=tuple(data['regions'])
         return AnnouncementPolicy(**data)
 
     def set_announcement_policy(self,target_id,policy,*,now=None):
         from .storage import utc_now_text
-        policy.validate();stamp=now or utc_now_text()
+        stamp=now or utc_now_text()
         with self._connection() as c:
             c.execute('BEGIN IMMEDIATE')
             if not c.execute('SELECT 1 FROM target WHERE target_id=? AND archived=0',(target_id,)).fetchone():raise ValueError('未知投递目标')
+            policy.validate()
             c.execute('INSERT INTO announcement_policy VALUES(?,?) ON CONFLICT(target_id) DO UPDATE SET payload=excluded.payload',(target_id,json.dumps(asdict(policy))))
-            current={(r[0],r[1]):r[2] for r in c.execute('SELECT region,category,epoch FROM news_scope WHERE target_id=? AND active=1',(target_id,))}
-            desired={(r,k) for r in policy.regions for k in policy.categories} if policy.enabled else set()
+            current={r[0]:r[1] for r in c.execute('SELECT region,epoch FROM news_scope WHERE target_id=? AND active=1',(target_id,))}
+            desired=set(policy.regions) if policy.enabled else set()
             for key,epoch in current.items():
                 if key not in desired:c.execute('UPDATE news_scope SET active=0 WHERE target_id=? AND epoch=?',(target_id,epoch))
             from uuid import uuid4
-            for region,category in desired-current.keys():
-                c.execute('INSERT INTO news_scope VALUES(?,?,?,?,?,1)',(target_id,region,category,stamp,str(uuid4())))
+            for region in desired-current.keys():
+                c.execute('INSERT INTO news_scope(target_id,region,watermark_at,epoch,active) VALUES(?,?,?,?,1)',(target_id,region,stamp,str(uuid4())))
             # Unsent pages are rechecked as a whole before any external call.
             if not policy.enabled:self._supersede_pending(c,target_id,stream='announcement',reason='公告订阅已关闭')
 
     @staticmethod
     def _news_claim_reason(c, notification_id, target_id, current):
-        rows=c.execute('SELECT i.epoch,v.source_id,v.category,i.status,v.document_id,v.comparison_hash FROM news_member m JOIN news_item i ON i.item_id=m.item_id JOIN article_version v ON v.version_id=m.version_id WHERE m.notification_id=?',(notification_id,)).fetchall()
+        rows=c.execute('SELECT i.epoch,v.source_id,i.status,v.document_id,v.comparison_hash FROM news_member m JOIN news_item i ON i.item_id=m.item_id JOIN article_version v ON v.version_id=m.version_id WHERE m.notification_id=?',(notification_id,)).fetchall()
         if not rows:return '公告批次成员缺失'
         from .news import document_region
         frozen=c.execute("SELECT 1 FROM news_member own JOIN news_member peer ON peer.batch_id=own.batch_id JOIN delivery_attempt a ON a.notification_id=peer.notification_id WHERE own.notification_id=? AND a.outcome!='not_sent' LIMIT 1",(notification_id,)).fetchone()
@@ -140,12 +170,12 @@ class P3StoreMethods:
                 from zoneinfo import ZoneInfo
                 local=current.astimezone(ZoneInfo('Asia/Shanghai'))
                 if local.hour*60+local.minute<policy['digest_hour']*60+policy['digest_minute']:return '尚未到当前公告汇总时刻'
-        for epoch,source,category,status,document,comparison_hash in rows:
+        for epoch,source,status,document,comparison_hash in rows:
             if not frozen:
                 latest=c.execute('SELECT ready,comparison_hash FROM article_version WHERE source_id=? AND document_id=? ORDER BY version_id DESC LIMIT 1',(source,document)).fetchone()
                 if not latest or not latest[0] or latest[1]!=comparison_hash:return '公告文章版本已改变或尚未处理完成'
 
-            if status!='active' or not c.execute('SELECT 1 FROM news_scope WHERE target_id=? AND epoch=? AND active=1 AND region=? AND category=?',(target_id,epoch,document_region(source),category)).fetchone():return '公告订阅范围或文章版本已改变'
+            if status!='active' or not c.execute('SELECT 1 FROM news_scope WHERE target_id=? AND epoch=? AND active=1 AND region=?',(target_id,epoch,document_region(source))).fetchone():return '公告订阅范围或文章版本已改变'
         return None
 
     @staticmethod

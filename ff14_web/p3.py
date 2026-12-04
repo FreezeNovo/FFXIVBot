@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict
 
 from ff14_core.runtime_settings import RuntimeSettings
 from ff14_core.documents import version_diff
-from ff14_core.news import AnnouncementPolicy, AnnouncementWorkflow, ANNOUNCEMENT_CATEGORIES, SUPPORTED_REGIONS
+from ff14_core.news import AnnouncementPolicy
 
 
 class SettingsUpdate(BaseModel):
@@ -26,7 +26,6 @@ class AnnouncementUpdate(BaseModel):
     model_config=ConfigDict(strict=True)
     enabled: bool = False
     regions: list[str] = ['cn']
-    categories: list[str] = list(ANNOUNCEMENT_CATEGORIES)
     mode: str = 'immediate'
     digest_hour: int = 20
     digest_minute: int = 0
@@ -110,19 +109,7 @@ def install_p3_routes(app, store, page_shell):
     def save_news(group_id: str, update: AnnouncementUpdate):
         target=next((t.target for t in store.list_targets() if t.target.provider_target_id==group_id),None)
         if target is None:raise HTTPException(404,'未找到服务群')
-        data=update.model_dump();data['regions']=tuple(data['regions']);data['categories']=tuple(data['categories'])
+        data=update.model_dump();data['regions']=tuple(data['regions'])
         try:store.set_announcement_policy(target.target_id,AnnouncementPolicy(**data))
         except ValueError as error:raise HTTPException(422,str(error)) from error
         return news_policy(group_id)
-
-    @router.get('/news',response_class=HTMLResponse)
-    def news_page():
-        rows=[]
-        for managed in store.list_targets():
-            target=managed.target;policy=store.get_announcement_policy(target.target_id)
-            regions=''.join(f'<label><input type="checkbox" name="regions" value="{r}"{" checked" if r in policy.regions else ""}>{label}</label>' for r,label in [('cn','国服'),('global-na','NA')])
-            categories=''.join(f'<label><input type="checkbox" name="categories" value="{code}"{" checked" if code in policy.categories else ""}>{code}</label>' for code in ANNOUNCEMENT_CATEGORIES)
-            preview=AnnouncementWorkflow(store).preview(target)
-            rows.append(f'<form class="management-form news-form" data-news-group="{escape(target.provider_target_id,quote=True)}"><h2>服务群 {escape(target.provider_target_id)}</h2><label><input type="checkbox" name="enabled"{" checked" if policy.enabled else ""}>公告订阅</label><fieldset><legend>区域（空选不订阅）</legend>{regions}</fieldset><fieldset><legend>分类（官方稳定代码）</legend>{categories}</fieldset><select name="mode"><option value="immediate"{" selected" if policy.mode=="immediate" else ""}>逐条即时</option><option value="digest"{" selected" if policy.mode=="digest" else ""}>每日汇总</option></select><label>北京时间 <input name="time" type="time" value="{policy.digest_hour:02}:{policy.digest_minute:02}" required></label><button>保存</button><output></output><details><summary>已知文章预览，不代表待发资格</summary><pre>{escape(preview)}</pre></details></form>')
-        script="""<script>document.querySelectorAll('[data-news-group]').forEach(form=>{form.onsubmit=async e=>{e.preventDefault();const f=new FormData(form),t=f.get('time').split(':').map(Number);const body={enabled:f.has('enabled'),regions:f.getAll('regions'),categories:f.getAll('categories'),mode:f.get('mode'),digest_hour:t[0],digest_minute:t[1]};const r=await fetch('/api/news/'+encodeURIComponent(form.dataset.newsGroup),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});form.querySelector('output').textContent=r.ok?'已保存':await r.text();};});</script>"""
-        return HTMLResponse(page_shell('公告订阅','<p>首次启用、重新开启及新增范围均建立生效点，不补发历史。维护使用独立流。</p>'+''.join(rows)+script))

@@ -14,7 +14,7 @@ from ff14_core.application import CoreApplication
 from ff14_core.calendar import ActivityDigestWorkflow, CalendarQueryService
 from ff14_core.config import AppConfig
 from ff14_core.messaging import CommandRequest, SendResult
-from ff14_core.source_models import ActivityDigestPolicy, ChinaNewsDetail, ClassifiedEventCandidate, EventCandidate, SourceDocument
+from ff14_core.source_models import ActivityDigestPolicy, ChinaNewsDetail, ClassifiedEventCandidate, EventCandidate, MaintenancePolicy, SourceDocument
 from ff14_core.storage import StateStore
 from ff14_web.app import create_app
 from test_calendar import FakeMessaging
@@ -136,6 +136,8 @@ class CalendarFilterTests(unittest.TestCase):
         self.record("far", "窗口外活动", start_day=11, days=1)
         self.record("na", "Other region", region="global-na")
         self.record("maintenance", "维护公告", classification="maintenance", kind="maintenance")
+        self.record("upcoming-maint", "未来维护", classification="maintenance", kind="maintenance", start_day=29)
+        self.record("na-maint", "未订区域维护", region="global-na", classification="maintenance", kind="maintenance")
         for index in range(8):
             self.record(f"other-{index}", f"运营活动{index} " + "长标题" * 35)
 
@@ -145,7 +147,9 @@ class CalendarFilterTests(unittest.TestCase):
         self.assertIn("纪念礼包", preview)
         self.assertIn("过旧活动", preview)
         self.assertIn("运营活动7", preview)
-        for excluded in ("窗口外活动", "Other region", "维护公告"):
+        self.assertIn("维护公告", preview)
+        self.assertIn("未来维护", preview)
+        for excluded in ("窗口外活动", "Other region", "未订区域维护"):
             self.assertNotIn(excluded, preview)
         self.store.set_owner_user_id("fixture-owner")
         request = CommandRequest(self.target, "fixture-owner", None, "活动")
@@ -157,11 +161,29 @@ class CalendarFilterTests(unittest.TestCase):
         port = FakeMessaging()
         asyncio.run(app.digest_workflow.tick(port, now=NOW))
         posted = "\n".join(message for _, message in port.sent)
-        for included in ("季节庆典", "纪念礼包", "运营活动7", "另有 1 项信息因过旧或未核实未展示"):
+        for included in ("维护公告", "未来维护", "季节庆典", "纪念礼包", "运营活动7", "另有 1 项信息因过旧或未核实未展示"):
             self.assertIn(included, posted)
-        for excluded in ("窗口外活动", "Other region", "维护公告", "过旧活动"):
+        for excluded in ("窗口外活动", "Other region", "未订区域维护", "过旧活动"):
             self.assertNotIn(excluded, posted)
         self.assertTrue(all(len(message) <= 900 for _, message in port.sent))
+
+    def test_sent_maintenance_reminder_does_not_consume_digest_entry(self):
+        with patch("ff14_core.storage.utc_now_text", return_value=(NOW - timedelta(days=1)).isoformat()):
+            self.store.set_maintenance_policy(self.target.target_id, MaintenancePolicy(enabled=True))
+        self.record("cn-maint", "国服停机", classification="maintenance", kind="maintenance")
+        self.record("na-maint", "NA 停机", classification="maintenance", kind="maintenance", region="global-na")
+        self.store.set_activity_digest_policy(self.target.target_id, replace(self.policy, regions=("cn", "global-na")))
+        app = CoreApplication.create(AppConfig(self.database))
+        port = FakeMessaging()
+        asyncio.run(app.maintenance_workflow.tick(port, now=NOW))
+        self.assertEqual(len(port.sent), 1)
+        self.assertIn("国服停机", port.sent[0][1])
+        asyncio.run(app.digest_workflow.tick(port, now=NOW))
+        digest = "\n".join(text for _, text in port.sent[1:])
+        for marker in ("【维护】C-国服停机", "【维护】NA-NA 停机", "开始时间: 2026/11/28 16:00 北京时间",
+                       "结束时间: 2026/11/30 16:00 北京时间"):
+            self.assertIn(marker, digest)
+        self.assertEqual(asyncio.run(app.digest_workflow.tick(port, now=NOW)), 0)
 
     def test_legacy_database_copy_preserves_schedule_and_frozen_delivery_pages(self):
         self.record("seasonal", "季节庆典", classification="seasonal_event")
@@ -185,7 +207,7 @@ class CalendarFilterTests(unittest.TestCase):
 
         copy = self.database.with_name("preview.sqlite3")
         report = preview_migration(self.database, copy)
-        self.assertEqual((report["previous_schema"], report["preview_schema"]), ("23", "23"))
+        self.assertEqual((report["previous_schema"], report["preview_schema"]), ("24", "24"))
         for _ in range(2):
             upgraded = StateStore(copy)
             upgraded.initialize()

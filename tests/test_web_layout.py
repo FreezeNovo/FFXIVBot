@@ -45,7 +45,11 @@ class WebLayoutTests(unittest.TestCase):
             store.initialize()
             store.save_onebot_group('12345', enabled=True)
             routes = {r.path: r.endpoint for r in create_app(store).routes if hasattr(r, 'methods')}
-            for path in ('/settings', '/sources', '/articles', '/news'):
+            self.assertNotIn('/news', routes)
+            access = routes['/access']().body.decode()
+            self.assertIn('data-news-group="12345"', access)
+            self.assertNotIn('href="/news"', access)
+            for path in ('/settings', '/sources', '/articles', '/access'):
                 with self.subTest(path=path):
                     html = routes[path]().body.decode()
                     parser = LayoutParser()

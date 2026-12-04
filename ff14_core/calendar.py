@@ -39,7 +39,7 @@ class CalendarQueryService:
         window_end = local_now + timedelta(minutes=policy.upcoming_window_minutes)
         entries = tuple(entry for region in policy.selected_regions for entry in self._store.get_calendar_entries(
             window_start.isoformat(), window_end.isoformat(), region=region,
-            activity_only=True, include_window_end=True,
+            include_window_end=True,
         ))
         ongoing: list[CalendarEntry] = []
         upcoming: list[CalendarEntry] = []
@@ -150,11 +150,16 @@ class ActivityDigestRenderer:
             timestamp = (
                 entry.end_at if time_label in {"进行至", "结束时间"} else entry.start_at
             )
-            lines.append(f"{_region_prefix(entry.region)}-{entry.title}")
-            if timestamp is not None:
+            maintenance = entry.classification == "maintenance"
+            marker = "【维护】" if maintenance else ""
+            lines.append(f"{marker}{_region_prefix(entry.region)}-{entry.title}")
+            times = (("开始时间", entry.start_at), ("结束时间", entry.end_at)) if maintenance else ((time_label, timestamp),)
+            for label, timestamp in times:
+                if timestamp is None:
+                    continue
                 moment = datetime.fromisoformat(timestamp).astimezone(ZoneInfo("Asia/Shanghai"))
                 display_time = f"{moment.year}/{moment.month}/{moment.day}" if entry.precision=="day" else f"{moment.year}/{moment.month}/{moment.day} {moment:%H:%M}"
-                lines.append(f"{time_label}: {display_time} 北京时间")
+                lines.append(f"{label}: {display_time} 北京时间")
             if entry.end_at is None:
                 lines.append("结束时间待定：" + entry.end_condition)
             if entry.verification_warning:

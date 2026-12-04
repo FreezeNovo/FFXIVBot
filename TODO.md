@@ -4,6 +4,14 @@
 
 上一版部署（2026-11-09）：已按用户授权将`0.3.1`覆盖部署到`win-ltsc`的`D:\FFXIVBot`，运行库schema23。Windows165项离线测试全通过；私密冷备、副本预演、35张原有表/字段保留、连接配置不变与启动核验通过。8个本机页面HTTP200、仅回环监听、NapCat online/good；394486已显示结束待定，392112为manual_only。当前部署证据见 [覆盖部署记录](.scratch/windows-deployment/deploy-0.3.1-2026-11-09.md)。历史P3、schema16/22和先前部署记录保留供追溯；长期运行、开机自启及本次部署群收件仍未验收。产品目标见[GOAL.md](GOAL.md)，架构见[ARCHITECTURE.md](ARCHITECTURE.md)。
 
+## 工作区：统一群管理入口（待部署）
+
+群管理已合并原公告订阅表单，旧页面入口和公告栏目控件已移除；schema 24 已移除逐群栏目配置，公告按区域订阅；迁移保留订阅生效点及投递历史；操作见 [WebUI](WEBUI.md#p3-管理入口)。
+
+## 工作区：活动摘要收录维护（2026-12-03）
+
+工作区已按[活动状态摘要](GOAL.md#2-活动状态摘要)在公共查询中纳入维护，供手动查询、预览、发送前复查和定时摘要使用。线上 0.3.2 仍使用旧逻辑，待部署。
+
 ## 活动摘要与月历调整（2026-11-28）
 
 [任务规格](.scratch/calendar-filters/spec.md)已随 0.3.2 部署到 Windows LTSC。
@@ -30,8 +38,8 @@ Linux 锁文件和依赖检查通过，162 项测试通过，1 项 Windows 专�
 - 2026-11-06 用户确认 Linux 开发、Windows 服务器部署；已按当前代码核对并补充 [Windows 部署指南](WINDOWS-DEPLOYMENT.md)。本次仅文档变更，未重建旧 Windows 环境、未启动应用或迁移正式库；Windows 原生依赖安装、全套测试、系统锁、开机自启、恢复及长期运行仍待目标服务器实测。
 - 2026-11-08 增加 [解压部署包及快速开始](WINDOWS-QUICKSTART.md)：`Start-FFXIVBot.cmd` / `scripts/start-windows.ps1` 自动安装当前用户范围的固定 uv、Python 3.14及锁定依赖；串行安装和运行锁保护，失败即停，只读验证配置，旧库先备份/副本预演，输入 `START` 后才加载网关。UAC仅按需修复原用户对解压目录的权限，不提权安装器或Bot。`scripts/build-windows-package.py` 用允许清单生成不含本地状态的ZIP与SHA256清单。新增10项Linux可执行自动测试，另有1项Windows专属.NET/msvcrt锁互操作测试；生命周期测试保留Windows必要环境并在网络拦截前创建事件循环。Windows安装/UAC和真实部署仍未实测；本轮未启动正式应用、未迁移正式库或发送消息。
 - 本轮验证：`UV_CACHE_DIR=/tmp/ffxivbot-uv-cache bash scripts/check-linux.sh` 锁文件与30包兼容检查通过，148项测试中147项通过、1项Windows专属测试跳过（Linux Python 3.14.9）。受限执行环境的asyncio跨线程唤醒曾停滞，检查在获准的隔离限制外离线运行后通过；未以此修改业务实现。Microsoft官方便携PowerShell 7.4.6在Linux上完成启动脚本解析、native退出码、空格/中文/单引号路径和写入探针清理检查；这些不替代Windows PowerShell 5.1与UAC实测。
-- 当前代码版本：`0.3.2`（2026-11-09），包含P3及本页WebUI/日历修复；`0.3.0`、`0.2.0`为历史发行基线。
-- 代码schema为`23`，当前Windows运行库已由`22`升级为`23`并通过完整性/外键检查；既有Linux库的schema16升级历史见下方记录，本轮未操作该库。升级行为见 [`UV-USAGE.md`](UV-USAGE.md#schema-23-升级与恢复)。
+- 当前代码版本：`0.3.3`（2026-11-09），包含P3及本页WebUI/日历修复；`0.3.0`、`0.2.0`为历史发行基线。
+- 工作区 schema 为 `24`，当前Windows运行库已由`22`升级为`23`并通过完整性/外键检查；既有Linux库的schema16升级历史见下方记录，本轮未操作该库。升级行为见 [`UV-USAGE.md`](UV-USAGE.md#schema-23-升级与恢复)。
 - 国服实时列表20篇→详情正文→机械版本→群策略→公告候选→持久attempt→真实投递/读回→人工确认已通过，1条消息且重复tick/服务重建均不重发，见 [全链路报告](.scratch/p3-news-and-global/cn-end-to-end-acceptance.md)。采用隔离库受控回放，正常新订阅不补历史也已验证。
 
 ## WebUI与日历修复（2026-11-09）

@@ -24,13 +24,45 @@ class NewsWorkflowTests(unittest.TestCase):
         self.flow=AnnouncementWorkflow(self.store)
         self.messaging=FakeMessaging()
 
-    def article(self,id='1',text='Value 1',published=None,at=None,title='Fixture announcement'):
+    def article(self,id='1',text='Value 1',published=None,at=None,title='Fixture announcement',category='5310'):
         stamp=at or NOW+timedelta(seconds=1)
-        document=SourceDocument('china_news_api',id,title,'https://example.invalid/article/'+id,published or (NOW+timedelta(seconds=1)).isoformat(),None,'5310',None,None)
+        document=SourceDocument('china_news_api',id,title,'https://example.invalid/article/'+id,published or (NOW+timedelta(seconds=1)).isoformat(),None,category,None,None)
         return self.store.record_document_version(document,'<p>'+text+'</p>',now=stamp.isoformat())
 
     def tick(self,now=None,online=True):
         return asyncio.run(self.flow.tick(self.messaging,now=now or NOW+timedelta(seconds=10),online=online))
+
+    def test_new_official_category_uses_existing_region_subscription(self):
+        self.article(category="new-official-section")
+        self.assertEqual(self.tick(), 1)
+        self.assertEqual(self.tick(), 0)
+
+    def test_schema23_groups_share_region_without_replaying_sent_or_losing_pending(self):
+        self.article("sent")
+        self.assertEqual(self.tick(), 1)
+        self.article("pending", category="5309")
+        self.flow.plan_due(now=NOW + timedelta(seconds=10))
+        # Recreate the two active per-category epochs of a 23 database.
+        with self.store._connection() as c:
+            c.execute("DROP INDEX news_active_region")
+            c.execute("ALTER TABLE news_scope ADD COLUMN category TEXT NOT NULL DEFAULT '5310'")
+            c.execute("INSERT INTO news_scope(target_id,region,watermark_at,epoch,active,category) "
+                      "SELECT target_id,region,watermark_at,'000-category',1,'5309' FROM news_scope")
+            for table in ("news_item", "news_observation"):
+                c.execute(f"UPDATE {table} SET epoch='000-category' WHERE document_id='pending'")
+            c.execute("""UPDATE announcement_policy SET payload=json_set(payload,'$.categories',json_array('5310','5309'))""")
+            c.execute("UPDATE app_meta SET value='23' WHERE key='schema_version'")
+        self.store.initialize()
+        self.store.initialize()
+        self.store.validate_integrity()
+        self.assertEqual(self.store.get_announcement_policy(self.target.target_id), self.policy)
+        with self.store._connection() as c:
+            self.assertEqual(c.execute("SELECT region,watermark_at FROM news_scope WHERE active=1").fetchall(),
+                             [("cn", NOW.isoformat())])
+            self.assertNotIn("category", [row[1] for row in c.execute("PRAGMA table_info(news_scope)")])
+        self.assertEqual(self.tick(), 1)
+        self.assertIn("/pending", self.messaging.sent[-1][1])
+        self.assertEqual(self.tick(), 0)
 
     def test_new_old_missing_publication_baseline_and_restart(self):
         self.article();self.article('old',published=(NOW-timedelta(days=5)).isoformat());
@@ -98,12 +130,13 @@ class NewsWorkflowTests(unittest.TestCase):
         before=self.store.get_announcement_policy(self.target.target_id)
         self.article();self.tick()
         with self.store._connection() as c:
-            original=dict(c.execute('SELECT category,watermark_at FROM news_scope WHERE region="cn"'))
+            original=dict(c.execute('SELECT epoch,watermark_at FROM news_scope WHERE region="cn"'))
         newer=replace(before,regions=('cn','global-na'))
         self.store.set_announcement_policy(self.target.target_id,newer,now=(NOW+timedelta(hours=1)).isoformat())
-        with self.store._connection() as c:self.assertEqual(dict(c.execute('SELECT category,watermark_at FROM news_scope WHERE region="cn"')),original)
+        with self.store._connection() as c:self.assertEqual(dict(c.execute('SELECT epoch,watermark_at FROM news_scope WHERE region="cn"')),original)
         maintenance=SourceDocument('lodestone_atom','na-maint','Maintenance title','https://example.invalid/maintenance',(NOW+timedelta(hours=2)).isoformat(),None,'Maintenance',None,None)
         self.store.record_document_version(maintenance,'<p>Maintenance details</p>',now=(NOW+timedelta(hours=2)).isoformat())
+        self.assertNotIn("Maintenance title", self.flow.preview(self.target))
         self.assertEqual(self.tick(NOW+timedelta(hours=2)),0)
 
     def test_normalizer_upgrade_does_not_notify_but_later_content_does(self):

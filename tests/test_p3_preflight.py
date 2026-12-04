@@ -20,6 +20,9 @@ class PreflightTests(unittest.TestCase):
     refresh=_fixtures.NAFreshnessTests.refresh
 
     def test_preflight_merges_groups_does_not_wait_at_deadline_and_late_result_no_second(self):
+        self.document = replace(self.document, category="Maintenance")
+        self.store.record_source_success(source_id=self.document.source_id, display_name="NA", http_status=200,
+                                         raw_payload=b"maintenance", documents=(self.document,))
         self.refresh(NOW-timedelta(hours=47))
         second=self.store.save_onebot_group('second-fixture-group',enabled=True)
         policy=self.store.get_activity_digest_policy(self.target.target_id)

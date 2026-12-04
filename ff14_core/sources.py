@@ -83,7 +83,7 @@ class UrllibHttpTransport:
         *,
         proxy_url: str | None = None,
         max_attempts: int = 3,
-        user_agent: str = "FFXIVBot/0.3.2 official-source",
+        user_agent: str = "FFXIVBot/0.3.3 official-source",
     ) -> None:
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")

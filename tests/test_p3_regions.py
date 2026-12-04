@@ -25,6 +25,15 @@ class RegionPolicyTests(unittest.TestCase):
             self.assertEqual(a('12345',ActivityPolicyUpdate(enabled=True,regions=['cn','global-na']))['regions'],['cn','global-na'])
             m('12345',MaintenancePolicyUpdate(enabled=True,regions=['global-na']))
             n('12345',AnnouncementUpdate(enabled=True,regions=['cn']))
+            with store._connection() as c:
+                scopes = c.execute('SELECT * FROM news_scope').fetchall()
+            html = routes[('/access','GET')]().body.decode()
+            self.assertNotIn('name="categories"', html)
+            self.assertNotIn('官方栏目筛选', html)
+            n('12345',AnnouncementUpdate(enabled=True,regions=['cn'],mode='digest'))
+            self.assertNotIn('categories', routes[('/api/news/{group_id}','GET')]('12345'))
+            with store._connection() as c:
+                self.assertEqual(c.execute('SELECT * FROM news_scope').fetchall(), scopes)
             self.assertEqual(store.get_maintenance_policy(target.target_id).selected_regions,('global-na',))
             self.assertEqual(store.get_announcement_policy(target.target_id).regions,('cn',))
             d=doc();store.record_source_success(source_id=d.source_id,display_name='NA',http_status=200,raw_payload=b'fixture',documents=(d,))

@@ -1,8 +1,8 @@
 # Windows 服务器部署指南
 
-状态：2026-11-09，适用于当前 `0.3.1` / schema `23`。开发与离线基线在 Linux；实际部署目标为 Windows 服务器。0.3.1已在目标LTSC独立目录通过165项离线测试，并按用户授权覆盖到`D:\FFXIVBot`、迁移运行库及启动核验，见[记录](.scratch/windows-deployment/deploy-0.3.1-2026-11-09.md)。首次工具下载、UAC、开机自启、系统重启及长期运行仍未验收；本次未创建自启任务。
+状态：2026-11-09，以下 0.3.1 验收对应 schema 23，当前工作区升级目标为 schema 24。开发与离线基线在 Linux；实际部署目标为 Windows 服务器。0.3.1已在目标LTSC独立目录通过165项离线测试，并按用户授权覆盖到`D:\FFXIVBot`、迁移运行库及启动核验，见[记录](.scratch/windows-deployment/deploy-0.3.1-2026-11-09.md)。首次工具下载、UAC、开机自启、系统重启及长期运行仍未验收；本次未创建自启任务。
 
-本文只提供操作步骤，不表示已授权执行生产迁移或真实群发送。当前实现与历史验收见 [TODO.md](TODO.md)，迁移语义见 [UV-USAGE.md](UV-USAGE.md#schema-23-升级与恢复)，功能管理见 [WEBUI.md](WEBUI.md)。
+本文只提供操作步骤，不表示已授权执行生产迁移或真实群发送。当前实现与历史验收见 [TODO.md](TODO.md)，迁移语义见 [UV-USAGE.md](UV-USAGE.md#schema-24-公告区域订阅)，功能管理见 [WEBUI.md](WEBUI.md)。
 
 2026-11-08 已提供可解压部署的在线初始化 ZIP。优先使用 [解压包快速开始](WINDOWS-QUICKSTART.md)：双击根目录 `Start-FFXIVBot.cmd` 自动检查/安装依赖并进入启动预检；使用当前 Windows 用户，仅目录权限修复按需申请 UAC。下文手工步骤供排错和运维使用。
 
@@ -95,7 +95,7 @@ New-Item -ItemType Directory -Path $previewDir -ErrorAction Stop | Out-Null
 if ($LASTEXITCODE -ne 0) { throw '副本迁移失败，禁止启动正式应用' }
 ```
 
-该命令只读复制源库，仅升级独立副本并检查完整性/外键；不加载 `.env`、不启动调度、不联网。当前预期 `preview_schema: 23`，核对原 schema 及各投递状态数量；无法解释的差异先停止部署。原库迁移会在下节正常启动时发生，先确认冷备可用。
+该命令只读复制源库，仅升级独立副本并检查完整性/外键；不加载 `.env`、不启动调度、不联网。当前工作区预期 `preview_schema: 24`，核对原 schema 及各投递状态数量；无法解释的差异先停止部署。原库迁移会在下节正常启动时发生，先确认冷备可用。
 
 16/22→23 的保留规则、旧活动核实要求和版本化备份名称统一见 [迁移说明](UV-USAGE.md#schema-23-升级与恢复)。迁移不会替你关闭已有群策略：旧库一旦连接 NapCat，可能立即进行正常投递或有效窗口内的恢复处理。
 
@@ -126,7 +126,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-nonebot-
 在服务器浏览器打开 [本机 WebUI](http://127.0.0.1:20036/)，依次检查：
 
 1. `/access`：填写 Bot 所有者、添加精确服务群。白名单不等于订阅；普通群员活动/维护查询分别授权。
-2. `/news` 与 `/access`：检查每群公告、活动摘要、维护提醒的独立开关、区域、分类和日程；迁移已有库时先核对所有旧策略。
+2. `/access` 群管理：检查每群公告、活动摘要、维护提醒的独立开关、区域和日程；迁移已有库时先核对所有旧策略。
 3. `/settings`、`/sources`、`/articles`：检查运行参数、来源抓取和活动核实结果。日程按产品定义的时区处理，不靠修改 Windows 本地时区纠正；服务器系统时间应准确。
 4. `/deliveries`：检查历史和未知结果，未知结果先在群中核实，再选择关闭记录，不自动重发。
 

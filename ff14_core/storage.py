@@ -29,7 +29,7 @@ from .source_models import (
     SourceHealth,
 )
 
-SCHEMA_VERSION = "23"
+SCHEMA_VERSION = "24"
 MIN_UPCOMING_WINDOW_MINUTES = 7 * 24 * 60
 
 
@@ -74,7 +74,7 @@ class DeliveryRecord:
     attempts: int
 
 
-from .p3_storage import P3StoreMethods, migrate_p3
+from .p3_storage import P3StoreMethods, migrate_news_regions, migrate_p3
 
 
 class StateStore(P3StoreMethods):
@@ -348,7 +348,7 @@ class StateStore(P3StoreMethods):
             connection.execute(
                 "UPDATE activity_digest_policy SET upcoming_window_minutes = ? "
                 "WHERE upcoming_window_minutes > 0 AND upcoming_window_minutes < ?",
-                (MIN_UPCOMING_WINDOW_MINUTES, MIN_UPCOMING_WINDOW_MINUTES if self._read_schema_version() not in {"16","17","18","19","20","21","22","23"} else 0),
+                (MIN_UPCOMING_WINDOW_MINUTES, MIN_UPCOMING_WINDOW_MINUTES if self._read_schema_version() not in {"16","17","18","19","20","21","22","23","24"} else 0),
             )
             self._ensure_column(
                 connection,
@@ -388,6 +388,8 @@ class StateStore(P3StoreMethods):
             )
             if int(SCHEMA_VERSION) >= 23:
                 self._ensure_open_end_schema(connection)
+            if int(SCHEMA_VERSION) >= 24:
+                migrate_news_regions(connection)
             connection.execute(
                 "INSERT INTO app_meta(key, value) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -1531,12 +1533,11 @@ class StateStore(P3StoreMethods):
         end_at: str,
         *,
         region: str | None = None,
-        activity_only: bool = False,
         include_window_end: bool = False,
     ) -> tuple[CalendarEntry, ...]:
-        """取得与时间窗口相交的活动及维护，摘要只取活动路由。"""
+        """取得与时间窗口相交的活动及维护。"""
 
-        routes = ("calendar_candidate",) if activity_only else ("calendar_candidate", "maintenance_candidate")
+        routes = ("calendar_candidate", "maintenance_candidate")
         route_parameters = ", ".join("?" for _ in routes)
         filters = [f"candidate.routing IN ({route_parameters})"]
         start_operator = "<=" if include_window_end else "<"
@@ -1563,9 +1564,6 @@ class StateStore(P3StoreMethods):
         entries = []
         for row in rows:
             entry = _calendar_entry_from_row(row)
-            if activity_only:
-                entries.append(entry)
-                continue
             classification = entry.classification
             if classification not in CALENDAR_CATEGORIES:
                 classification, _ = classify_period(

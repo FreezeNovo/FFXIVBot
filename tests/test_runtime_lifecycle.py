@@ -27,7 +27,7 @@ async def smoke():
     await _on_startup()
     await asyncio.sleep(0)
     assert len(BACKGROUND_TASKS) == 3
-    for path in ('/', '/access', '/deliveries', '/review','/settings','/sources','/articles','/news'):
+    for path in ('/', '/access', '/deliveries', '/review','/settings','/sources','/articles'):
         messages = []
         async def receive(): return {'type':'http.request', 'body':b'', 'more_body':False}
         async def send(message): messages.append(message)
@@ -45,7 +45,7 @@ with asyncio.Runner() as runner:
     runner.get_loop()
     with patch('socket.socket.connect', side_effect=AssertionError('No external network')):
         runner.run(smoke())
-print('current schema lifecycle, loopback binding, 8 WebUI routes, shutdown and integrity: PASS')
+print('current schema lifecycle, loopback binding, 7 WebUI routes, shutdown and integrity: PASS')
 '''
         with tempfile.TemporaryDirectory() as directory:
             # Windows needs its system/temp directories; never inherit bot config.

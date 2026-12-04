@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
+from ff14_core.news import AnnouncementPolicy, AnnouncementWorkflow
 from ff14_core.config import AppConfig
 from ff14_core.event_classification import CALENDAR_CATEGORIES
 from ff14_core.source_models import (
@@ -160,7 +161,7 @@ def create_app(store: StateStore | None = None) -> FastAPI:
     def access_page() -> HTMLResponse:
         return HTMLResponse(
             _page_shell(
-                title="群授权",
+                title="群管理",
                 body=_render_access_settings(
                     store, store.get_owner_user_id(), store.list_targets()
                 ),
@@ -182,7 +183,7 @@ def create_app(store: StateStore | None = None) -> FastAPI:
                 f'{escape(record.message_text)}</pre>{action}</article>'
             )
         body = ('<main class="app-shell"><header class="topbar"><h1>投递记录</h1>'
-                '<nav class="topnav"><a href="/settings">运行设置</a><a href="/articles">文章版本</a><a href="/news">公告</a><a href="/deliveries">投递记录</a><a href="/access">群授权</a><a href="/">日历</a></nav></header>'
+                '<nav class="topnav"><a href="/settings">运行设置</a><a href="/articles">文章版本</a><a href="/deliveries">投递记录</a><a href="/access">群管理</a><a href="/">日历</a></nav></header>'
                 '<p>最近 100 条记录，未知结果优先显示。请先核对群内消息；关闭记录会保留历史，'
                 '不会重发，也不会将未知结果记为成功。</p>'
                 + ("".join(entries) or '<p>暂无投递记录</p>') + '</main><script>' + _DELIVERY_SCRIPT + '</script>')
@@ -400,7 +401,7 @@ def _render_calendar(
       <main class="app-shell">
         <header class="topbar">
           <a class="brand" href="/">FF14 活动日历</a>
-          <nav class="topnav"><a href="/settings">运行设置</a><a href="/articles">文章版本</a><a href="/news">公告</a><a href="/deliveries">投递记录</a><a href="/access">群授权</a></nav>
+          <nav class="topnav"><a href="/settings">运行设置</a><a href="/articles">文章版本</a><a href="/deliveries">投递记录</a><a href="/access">群管理</a></nav>
         </header>
         <div class="content-layout">
           {_render_calendar_filters(calendar_month.first_day, region, categories)}
@@ -484,7 +485,7 @@ def _render_review(review: ReviewPage) -> str:
       <main class="app-shell review-shell">
         <header class="topbar">
           <a class="brand" href="/">FF14 活动日历</a>
-          <nav class="topnav"><a href="/settings">运行设置</a><a href="/articles">文章版本</a><a href="/news">公告</a><a href="/deliveries">投递记录</a><a href="/">日历</a><a href="/access">群授权</a></nav>
+          <nav class="topnav"><a href="/settings">运行设置</a><a href="/articles">文章版本</a><a href="/deliveries">投递记录</a><a href="/">日历</a><a href="/access">群管理</a></nav>
         </header>
         <section class="review-panel">
           <header class="review-toolbar"><h1>待审核活动</h1><span>{review.total_count} 条</span></header>
@@ -522,6 +523,8 @@ def _render_access_settings(
             store.get_activity_digest_policy(target.target.target_id),
             store.get_maintenance_policy(target.target.target_id),
             store.get_manual_query_policy(target.target.target_id),
+            store.get_announcement_policy(target.target.target_id),
+            AnnouncementWorkflow(store).preview(target.target),
         )
         for target in targets
     )
@@ -531,10 +534,10 @@ def _render_access_settings(
       <main class="app-shell access-shell">
         <header class="topbar">
           <a class="brand" href="/">FF14 活动日历</a>
-          <nav class="topnav"><a href="/settings">运行设置</a><a href="/articles">文章版本</a><a href="/news">公告</a><a href="/deliveries">投递记录</a><a href="/">日历</a></nav>
+          <nav class="topnav"><a href="/settings">运行设置</a><a href="/articles">文章版本</a><a href="/deliveries">投递记录</a><a href="/">日历</a></nav>
         </header>
         <section class="access-panel">
-          <header class="access-header"><h1>群授权</h1></header>
+          <header class="access-header"><h1>群管理</h1></header>
           <section class="setting-section">
             <h2>Bot 所有者</h2>
             <div class="setting-row">
@@ -565,6 +568,8 @@ def _render_target_row(
     policy: ActivityDigestPolicy,
     maintenance_policy: MaintenancePolicy,
     query_policy: ManualQueryPolicy,
+    news_policy: AnnouncementPolicy,
+    news_preview: str,
 ) -> str:
     group_id = managed_target.target.provider_target_id
     encoded_group_id = escape(group_id, quote=True)
@@ -590,26 +595,52 @@ def _render_target_row(
         <div class="target-summary">
           <span class="target-id">{escape(group_id)}</span>
           <label class="inline-toggle"><input type="checkbox" data-target-enabled{checked}> 启用服务</label>
-          <label class="inline-toggle"><input type="checkbox" data-digest-enabled{digest_checked}> 推送活动摘要</label>
-          <label class="inline-toggle"><input type="checkbox" data-maintenance-enabled{maintenance_checked}> 推送维护提醒</label>
           <label class="inline-toggle"><input type="checkbox" data-query-activity{" checked" if query_policy.activity_enabled else ""}> 群员活动查询</label>
           <label class="inline-toggle"><input type="checkbox" data-query-maintenance{" checked" if query_policy.maintenance_enabled else ""}> 群员维护查询</label>
           <button type="button" class="remove-target" title="移除服务群" aria-label="移除服务群">移除</button>
         </div>
         <div class="digest-settings">
+          <h3>活动摘要</h3>
+          <label class="inline-toggle"><input type="checkbox" data-digest-enabled{digest_checked}> 推送活动摘要</label>
           <label class="digest-field">活动区域（可多选）{region_options}</label>
           <label class="digest-field">发送时间<input type="time" data-digest-time value="{digest_time}"></label>
           <label class="digest-field">开始前<select data-digest-upcoming>{upcoming_options}</select></label>
           <label class="digest-field">结束前<select data-digest-ending>{ending_options}</select></label>
         </div>
         <div class="digest-settings maintenance-settings">
+          <h3>维护提醒</h3>
+          <label class="inline-toggle"><input type="checkbox" data-maintenance-enabled{maintenance_checked}> 推送维护提醒</label>
           <label class="digest-field">维护区域（可多选）{maintenance_region_options}</label>
           <label class="inline-toggle"><input type="checkbox" data-maintenance-announcements{maintenance_announcements_checked}> 推送维护公告</label>
           <label class="digest-field">提前提醒<select data-maintenance-reminder>{maintenance_reminder_options}</select></label>
           <label class="inline-toggle"><input type="checkbox" data-maintenance-updates{maintenance_updates_checked}> 推送时间变更</label>
         </div>
+        {_render_news_form(encoded_group_id, news_policy, news_preview)}
       </div>
     """
+
+
+def _render_news_form(group_id: str, policy: AnnouncementPolicy, preview: str) -> str:
+    regions = "".join(
+        f'<label><input type="checkbox" name="regions" value="{code}"'
+        f'{" checked" if code in policy.regions else ""}> {label}</label>'
+        for code, label in (("cn", "国服"), ("global-na", "NA"))
+    )
+    return f"""
+      <form class="management-form news-form" data-news-group="{group_id}">
+        <h3>新公告</h3>
+        <label><input type="checkbox" name="enabled"{" checked" if policy.enabled else ""}> 推送新公告</label>
+        <fieldset><legend>公告区域（空选不订阅）</legend>{regions}</fieldset>
+        <label>发送方式 <select name="mode">
+          <option value="immediate"{" selected" if policy.mode=="immediate" else ""}>逐条即时</option>
+          <option value="digest"{" selected" if policy.mode=="digest" else ""}>每日汇总</option>
+        </select></label>
+        <label>每日汇总时间（北京时间） <input name="time" type="time"
+          value="{policy.digest_hour:02}:{policy.digest_minute:02}" required></label>
+        <button>保存公告设置</button><output role="status"></output>
+        <small>启用或扩大订阅范围后不补发历史公告。</small>
+        <details><summary>已知文章预览</summary><pre>{escape(preview)}</pre></details>
+      </form>"""
 
 
 def _render_digest_window_options(
@@ -697,7 +728,7 @@ def _page_shell(title: str, body: str) -> str:
 
 
 def _management_page_shell(title: str, body: str) -> str:
-    links = (("/", "日历"), ("/access", "群授权"), ("/news", "公告"),
+    links = (("/", "日历"), ("/access", "群管理"),
              ("/settings", "运行设置"), ("/sources", "来源状态"),
              ("/articles", "文章版本"), ("/deliveries", "投递记录"))
     navigation = ''.join(f'<a href="{url}">{label}</a>' for url, label in links)
@@ -709,6 +740,34 @@ def _management_page_shell(title: str, body: str) -> str:
 
 
 _ACCESS_SCRIPT = """
+document.querySelectorAll('[data-news-group]').forEach(form => {
+  const mode = form.elements.mode;
+  const time = form.elements.time;
+  const updateTime = () => { time.parentElement.hidden = mode.value !== 'digest'; };
+  mode.addEventListener('change', updateTime);
+  updateTime();
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const fields = new FormData(form);
+    const [hour, minute] = time.value.split(':').map(Number);
+    const payload = {enabled: fields.has('enabled'), regions: fields.getAll('regions'),
+      mode: mode.value, digest_hour: hour, digest_minute: minute};
+    const button = form.querySelector('button');
+    const output = form.querySelector('output');
+    button.disabled = true;
+    try {
+      const response = await fetch('/api/news/' + encodeURIComponent(form.dataset.newsGroup), {
+        method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)
+      });
+      if (!response.ok) throw new Error(await response.text());
+      output.textContent = '公告设置已保存';
+    } catch (error) {
+      output.textContent = '公告设置保存失败：' + error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+});
 const message = document.querySelector('#access-message');
 const showMessage = (text, isError = false) => {
   message.textContent = text;
@@ -930,13 +989,16 @@ h2 { font-size: 15px; color: #2e3a38; }
 .management-form input[type="checkbox"] { width: 16px; height: 16px; accent-color: #1d776f; }
 .management-form button { min-height: 36px; border: 1px solid #315f59; border-radius: 5px; background: #315f59; padding: 6px 16px; color: #fff; font: inherit; cursor: pointer; }
 .management-form output { flex-basis: 100%; color: #356e67; }
+.news-form [hidden] { display: none; }
+.digest-settings h3 { flex-basis: 100%; font-size: 15px; margin: 0; }
+.news-form h3 { flex-basis: 100%; margin-bottom: 0; }
 .news-form { padding: 0 0 24px; border-bottom: 1px solid #d9dfd8; }
 .news-form h2, .news-form fieldset, .news-form details { flex-basis: 100%; min-width: 0; }
 .news-form h2 { margin: 0; }
 .news-form > label:has(input[type="checkbox"]) { display: inline-flex; align-items: center; gap: 6px; }
 .news-form fieldset { margin: 0; border: 1px solid #d9dfd8; border-radius: 5px; padding: 12px; }
 .news-form legend { color: #596562; font-size: 13px; padding: 0 5px; }
-.news-form fieldset label { display: inline-flex; align-items: center; gap: 5px; margin: 4px 14px 4px 0; font-size: 14px; }
+.news-form details label, .news-form fieldset label { display: inline-flex; align-items: center; gap: 5px; margin: 4px 14px 4px 0; font-size: 14px; }
 .management-panel pre { max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; padding: 14px; border: 1px solid #d9dfd8; border-radius: 5px; background: #eef2ed; font-size: 13px; line-height: 1.5; }
 .management-panel details { margin: 12px 0; }
 .management-panel summary { color: #315f59; cursor: pointer; }

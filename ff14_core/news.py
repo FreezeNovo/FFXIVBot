@@ -10,11 +10,19 @@ from .documents import version_diff, fingerprint
 from .delivery import dispatch_pending
 
 SUPPORTED_REGIONS = ('cn', 'global-na')
-ANNOUNCEMENT_CATEGORIES = ('8324','8325','8326','8327','5309','5310','5311','5312','5313','Notices','Topics','Updates','Status','unknown')
 
 
 def document_region(source_id):
     return {'china_news_api':'cn','lodestone_atom':'global-na','lodestone_topics':'global-na'}.get(source_id)
+
+
+def _is_maintenance_article(connection, version):
+    if version.category == "Maintenance" or (version.source_id == "china_news_api" and "维护" in version.title):
+        return True
+    return connection.execute(
+        "SELECT 1 FROM event_candidate WHERE source_id=? AND document_id=? AND kind='maintenance' LIMIT 1",
+        (version.source_id, version.document_id),
+    ).fetchone() is not None
 
 
 def published_moment(value, region):
@@ -34,7 +42,6 @@ def published_moment(value, region):
 class AnnouncementPolicy:
     enabled: bool = False
     regions: tuple[str,...] = ('cn',)
-    categories: tuple[str,...] = ANNOUNCEMENT_CATEGORIES
     mode: str = 'immediate'
     digest_hour: int = 20
     digest_minute: int = 0
@@ -42,8 +49,6 @@ class AnnouncementPolicy:
     def validate(self):
         if any(r not in SUPPORTED_REGIONS for r in self.regions) or len(set(self.regions)) != len(self.regions):
             raise ValueError('不支持或重复的公告区域')
-        if any(c not in ANNOUNCEMENT_CATEGORIES for c in self.categories):
-            raise ValueError('不支持的公告分类')
         if self.mode not in {'immediate','digest'} or not 0<=self.digest_hour<=23 or not 0<=self.digest_minute<=59:
             raise ValueError('公告模式或汇总时间无效')
 
@@ -88,15 +93,15 @@ class AnnouncementWorkflow:
             by_document.setdefault((v.source_id,v.document_id),[]).append(v)
         with store._connection() as c:
             c.execute('BEGIN IMMEDIATE')
-            scopes={(r[0],r[1]):(r[2],r[3]) for r in c.execute('SELECT region,category,watermark_at,epoch FROM news_scope WHERE target_id=? AND active=1',(target_id,))}
+            scopes={r[0]:(r[1],r[2]) for r in c.execute('SELECT region,watermark_at,epoch FROM news_scope WHERE target_id=? AND active=1',(target_id,))}
             for (source,document),history in by_document.items():
                 latest=history[-1];region=document_region(source)
                 if not c.execute("SELECT ready FROM article_version WHERE version_id=?",(latest.version_id,)).fetchone()[0]:continue
-                scope=scopes.get((region,latest.category))
+                scope=scopes.get(region)
                 if not scope:continue
                 watermark,epoch=scope;start=datetime.fromisoformat(watermark)
                 # Maintenance is owned by the independent stream, even when no exact interval exists.
-                if latest.category=='Maintenance' or (source=='china_news_api' and '维护' in latest.title) or c.execute("SELECT 1 FROM event_candidate WHERE source_id=? AND document_id=? AND kind='maintenance' LIMIT 1",(source,document)).fetchone():continue
+                if _is_maintenance_article(c, latest):continue
                 row=c.execute('SELECT baseline_version,last_sent_version FROM news_observation WHERE target_id=? AND source_id=? AND document_id=? AND epoch=?',(target_id,source,document,epoch)).fetchone()
                 if row is None:
                     before_start=[v for v in history if datetime.fromisoformat(v.observed_at)<start]
@@ -179,8 +184,7 @@ class AnnouncementWorkflow:
                     if c.execute("SELECT 1 FROM news_item prior JOIN notification_candidate n ON n.notification_id=prior.notification_id JOIN news_member m ON m.notification_id=n.notification_id JOIN news_member peer ON peer.batch_id=m.batch_id JOIN delivery_attempt a ON a.notification_id=peer.notification_id WHERE prior.target_id=? AND prior.source_id=? AND prior.document_id=? AND prior.epoch=? AND prior.item_id!=? AND prior.status='active' AND n.status IN ('pending','sending','uncertain') AND a.outcome!='not_sent' LIMIT 1",(target_id,row[5],row[6],row[7],row[0])).fetchone():continue
                     latest_ready=c.execute("SELECT ready FROM article_version WHERE source_id=? AND document_id=? ORDER BY version_id DESC LIMIT 1",(row[5],row[6])).fetchone()
                     if latest_ready and not latest_ready[0]:continue
-                    version=self._store.get_document_version(row[1])
-                    active=c.execute('SELECT 1 FROM news_scope WHERE target_id=? AND epoch=? AND active=1 AND region=? AND category=?',(target_id,row[7],document_region(row[5]),version.category)).fetchone()
+                    active=c.execute('SELECT 1 FROM news_scope WHERE target_id=? AND epoch=? AND active=1 AND region=?',(target_id,row[7],document_region(row[5]))).fetchone()
                     if not active or current-datetime.fromisoformat(row[2])>timedelta(hours=72):
                         c.execute('UPDATE news_item SET status="expired" WHERE item_id=?',(row[0],));continue
                     available.append(row)
@@ -232,13 +236,17 @@ class AnnouncementWorkflow:
         policy=self._store.get_announcement_policy(target.target_id)
         items=[]
         seen=set()
-        for version in self._store.get_document_versions(limit=1000):
-            identity=(version.source_id,version.document_id)
-            if identity in seen:continue
-            seen.add(identity)
-            if document_region(version.source_id) in policy.regions and version.category in policy.categories:
-                items.append(self._renderer.render_item(version,None,'预览（不代表待发资格）'))
-        return 'FF14 公告预览\n'+('\n\n'.join(items[:10]) or '没有可预览文章。')
+        with self._store._connection() as connection:
+            for version in self._store.get_document_versions(limit=1000):
+                identity = (version.source_id, version.document_id)
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                if document_region(version.source_id) in policy.regions and not _is_maintenance_article(connection, version):
+                    items.append(self._renderer.render_item(version, None, '预览（不代表待发资格）'))
+                    if len(items) == 10:
+                        break
+        return 'FF14 公告预览\n'+('\n\n'.join(items) or '没有可预览文章。')
 
     async def tick(self,messaging,*,now=None,online=True):
         current=now or datetime.now(timezone.utc)
