@@ -1,6 +1,6 @@
 # FFXIVBot 产品目标
 
-状态：当前产品目标，更新于 2026-11-28。
+状态：当前产品目标，更新于 2026-12-04。
 
 本文只回答 FFXIVBot 为谁解决什么问题、首要能力是什么、哪些事情暂时不做。开发过程必须遵守 [`AGENTS.md`](AGENTS.md)；技术实现见 [`ARCHITECTURE.md`](ARCHITECTURE.md)，真实进度见 [`TODO.md`](TODO.md)，数据源契约见 [`DATA-SOURCES.md`](DATA-SOURCES.md)。
 
